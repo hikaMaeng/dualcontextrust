@@ -1,0 +1,7 @@
+/target/
+.env
+.env.*
+!/.env.example
+/review/
+/web/node_modules/
+/web/dist/

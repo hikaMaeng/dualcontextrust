@@ -1,0 +1,96 @@
+CREATE TABLE IF NOT EXISTS dc_documents (
+    id text NOT NULL,
+    revision text NOT NULL,
+    sequence bigint GENERATED ALWAYS AS IDENTITY,
+    body jsonb NOT NULL,
+    PRIMARY KEY (id, revision)
+);
+CREATE INDEX IF NOT EXISTS dc_documents_current ON dc_documents (id, sequence DESC);
+
+CREATE TABLE IF NOT EXISTS dc_runs (
+    id text PRIMARY KEY,
+    snapshot jsonb NOT NULL,
+    failure text,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS dc_run_artifacts (
+    run_id text NOT NULL REFERENCES dc_runs(id) ON DELETE CASCADE,
+    key text NOT NULL,
+    value jsonb NOT NULL,
+    PRIMARY KEY (run_id, key)
+);
+
+CREATE TABLE IF NOT EXISTS dc_entry_outbox (
+    run_id text NOT NULL REFERENCES dc_runs(id),
+    event_id text NOT NULL,
+    event jsonb NOT NULL,
+    published_at timestamptz,
+    PRIMARY KEY (run_id, event_id)
+);
+ALTER TABLE dc_entry_outbox ADD COLUMN IF NOT EXISTS event_id text;
+UPDATE dc_entry_outbox SET event_id=event->>'id' WHERE event_id IS NULL;
+ALTER TABLE dc_entry_outbox ALTER COLUMN event_id SET NOT NULL;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='dc_entry_outbox'::regclass
+               AND contype='p' AND cardinality(conkey)=1) THEN
+        ALTER TABLE dc_entry_outbox DROP CONSTRAINT dc_entry_outbox_pkey,
+            ADD PRIMARY KEY (run_id, event_id);
+    END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS dc_pending_entry ON dc_entry_outbox (run_id) WHERE published_at IS NULL;
+ALTER TABLE dc_runs ADD COLUMN IF NOT EXISTS request jsonb;
+ALTER TABLE dc_runs ADD COLUMN IF NOT EXISTS settings_revision bigint;
+ALTER TABLE dc_runs ADD COLUMN IF NOT EXISTS pinned_job jsonb;
+ALTER TABLE dc_runs ADD COLUMN IF NOT EXISTS deadline_at timestamptz;
+ALTER TABLE dc_runs ADD COLUMN IF NOT EXISTS recovery_after timestamptz;
+ALTER TABLE dc_runs ADD COLUMN IF NOT EXISTS model_calls bigint NOT NULL DEFAULT 0;
+ALTER TABLE dc_runs ADD COLUMN IF NOT EXISTS model_reserved_tokens bigint NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS dc_run_deadline ON dc_runs (deadline_at)
+    WHERE failure IS NULL AND snapshot->>'termination' IS NULL;
+CREATE INDEX IF NOT EXISTS dc_run_recovery ON dc_runs (recovery_after)
+    WHERE failure IS NULL AND snapshot->>'termination' IS NULL;
+CREATE TABLE IF NOT EXISTS dc_run_claims (
+    run_id text NOT NULL REFERENCES dc_runs(id),
+    event_id text NOT NULL,
+    attempt bigint NOT NULL,
+    leased_until timestamptz NOT NULL,
+    PRIMARY KEY (run_id, event_id)
+);
+CREATE TABLE IF NOT EXISTS dc_run_invocations (
+    key text PRIMARY KEY,
+    fingerprint text,
+    run_id text UNIQUE REFERENCES dc_runs(id),
+    cancelled boolean NOT NULL DEFAULT false
+);
+CREATE INDEX IF NOT EXISTS dc_run_history ON dc_runs (created_at DESC) WHERE request IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS dc_workspace (
+    id int PRIMARY KEY CHECK (id = 1),
+    revision bigint NOT NULL DEFAULT 1,
+    config jsonb NOT NULL,
+    embedding_key text NOT NULL DEFAULT '',
+    chat_key text NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS dc_legacy_sources (
+    table_name text PRIMARY KEY
+);
+
+CREATE TABLE IF NOT EXISTS dc_imported_documents (
+    id text PRIMARY KEY,
+    revision text NOT NULL,
+    title text NOT NULL,
+    body text NOT NULL,
+    origin text,
+    search tsvector GENERATED ALWAYS AS (
+        setweight(to_tsvector('simple', title), 'A') ||
+        setweight(to_tsvector('simple', body), 'D')
+    ) STORED
+);
+CREATE INDEX IF NOT EXISTS dc_imported_documents_search ON dc_imported_documents USING gin(search);
+ALTER TABLE dc_imported_documents ADD COLUMN IF NOT EXISTS search_ko tsvector GENERATED ALWAYS AS (
+    setweight(to_tsvector('public.korean'::regconfig, title), 'A') ||
+    setweight(to_tsvector('public.korean'::regconfig, body), 'D')
+) STORED;
+CREATE INDEX IF NOT EXISTS dc_imported_documents_search_ko ON dc_imported_documents USING gin(search_ko);

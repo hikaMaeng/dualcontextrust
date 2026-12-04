@@ -1,0 +1,8 @@
+.git
+target
+.env
+.env.*
+review
+docs
+web/node_modules
+web/dist

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DualContext Rust</title>
+  <link rel="stylesheet" href="/assets/workspace.css">
+  <script type="module" src="/assets/workspace.js"></script>
+</head>
+<body>
+  <div class="workspace">
+    <aside class="sidebar">
+      <a class="brand" href="#try">DualContext <span>Rust</span></a>
+      <div class="project-picker">
+        <label for="project">프로젝트</label>
+        <select id="project" disabled></select>
+      </div>
+      <nav aria-label="프로젝트 메뉴">
+        <a href="#researchers">조사원</a>
+        <a href="#procedures">프로시저</a>
+        <a href="#routing">라우터</a>
+        <a href="#plan">컨텍스트 계획</a>
+        <a href="#writers">라이터</a>
+        <a href="#settings">설정</a>
+        <a href="#datasets">데이터셋</a>
+        <div class="nav-rule"></div>
+        <a href="#try">시험 실행</a>
+        <a href="#runs">실행 로그</a>
+        <a href="#mcp">MCP 연결</a>
+      </nav>
+      <p id="connection" class="connection" role="status">프로젝트를 불러오는 중</p>
+    </aside>
+    <main>
+      <header class="page-header">
+        <p id="project-name"></p>
+        <h1 id="view-title">시험 실행</h1>
+        <p id="view-description"></p>
+      </header>
+      <div id="notification" class="notice" role="status" hidden></div>
+      <div id="view" aria-busy="true"></div>
+    </main>
+  </div>
+</body>
+</html>
