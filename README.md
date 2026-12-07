@@ -6,7 +6,7 @@ DualContext는 프로젝트의 자료를 조사하고, 질문에 참고할 컨�
 
 ## 시작
 
-시작 스크립트는 `Cargo.lock`에 고정된 Ruvent 커밋을 받아 Linux용 바이너리를 빌드한다. Compose의 `app` 컨테이너 하나에서 PostgreSQL, Ruvent, HTTP·MCP 서버, 워커와 Crawl4AI를 실행한다. `-Workers`는 컨테이너 안의 워커 수다.
+시작 스크립트는 `Cargo.lock`에 고정된 Ruvent 커밋을 받아 Linux용 바이너리를 빌드한다. `docker/Dockerfile`은 pgvector 배포 이미지(PostgreSQL 17.12, pgvector 0.8.7)에 MeCab-ko, 한국어 사전과 `textsearch_ko`를 추가한다. Compose의 `app` 컨테이너 하나에서 PostgreSQL, Ruvent, HTTP·MCP 서버, 워커와 Crawl4AI를 실행한다. `-Workers`는 컨테이너 안의 워커 수다.
 
 ```powershell
 Set-Location -LiteralPath F:/dev/dualcontextrust -ErrorAction Stop
@@ -22,10 +22,9 @@ Invoke-RestMethod http://127.0.0.1:18083/health
 | `DC_LEGACY_PROJECTS` | 현재 볼륨에 복원된 기존 프로젝트. 예를 들어 `dualcontext`는 `dc_dualcontext`에 연결 |
 | `DC_DEFAULT_PROJECT` | 웹의 첫 프로젝트와 인자 없는 stdio 연결 대상 |
 | `DC_SOURCE_DIR` · `DC_SOURCE_PROJECT` | 로컬 폴더와 코드베이스를 읽을 경로와 그 경로를 쓰는 프로젝트 |
-| `DC_POSTGRES_IMAGE` | 현재 볼륨과 호환되는 PostgreSQL 17 이미지 |
 | `DC_HTTP_PORT` | 호스트에 게시할 HTTP 포트. 기본값은 `18083` |
 
-처음 실행하면 `.env`에 접속 키를 생성한다. 컨테이너 교체 시 기존 PostgreSQL과 Ruvent 볼륨을 다시 연결한다. 복원한 프로젝트에 예상한 DB가 없으면 시작을 중단한다.
+처음 실행하면 `.env`에 접속 키를 생성한다. 컨테이너 교체 시 기존 PostgreSQL과 Ruvent 볼륨을 다시 연결한다. 복원한 프로젝트에 예상한 DB가 없으면 시작을 중단한다. 운영 인스턴스를 교체할 때는 [백업과 복원 절차](docs/runtime.md#백업과-복원)를 따른다.
 
 ## MCP
 

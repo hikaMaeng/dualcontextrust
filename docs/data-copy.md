@@ -13,7 +13,7 @@
 
 백업 Docker 볼륨은 `dualcontextrust_legacy_20261201150719`다. 그 안에 `dc_dualcontext.dump`, `relations.txt`, `application-files.tar.gz`, `dormant-pgdata.tar.gz`, `SHA256SUMS`가 있다. SHA-256 검사를 통과했다. 볼륨에는 원본 프로젝트 설정이 들어 있으므로 접근 권한을 PostgreSQL 사용자로 제한했다. 호스트 전체 개발 폴더 `F:/dev`는 기존 컨테이너의 읽기 전용 바인드 마운트로 유지했다.
 
-PostgreSQL 17에서 원본과 같은 `vector 0.8.7` 및 `textsearch_ko 1.0`을 확인했다. Rust판의 단일 컨테이너는 이 볼륨을 연결하고 로컬 `dualcontextrust-postgres:pg17-vector087`를 베이스 이미지로 쓴다. 이 이미지는 `ai4-lab/pgvector-ko:pg17`에 기존 운영 컨테이너의 `vector.so`, `vector.control`, `vector--0.8.7.sql`, `vector--0.8.6--0.8.7.sql`을 같은 PostgreSQL 17 확장 경로에 넣어 빌드했다.
+복원 당시 PostgreSQL 17에서 원본과 같은 `vector 0.8.7`과 `textsearch_ko 1.0`을 확인했다. 당시 Rust판은 `ai4-lab/pgvector-ko:pg17`에 원본 운영 컨테이너의 `vector.so`, `vector.control`, 설치 SQL과 업그레이드 SQL을 복사해 만든 로컬 이미지를 사용했다. 현재 빌드 구성은 저장소의 [Dockerfile](../docker/Dockerfile)에 있다.
 
 ## Rust 서비스에서 복원본 사용
 

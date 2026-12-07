@@ -6,8 +6,6 @@ services:
     build:
       context: ./docker
       dockerfile: Dockerfile
-      args:
-        DC_POSTGRES_IMAGE: ${DC_POSTGRES_IMAGE:-ai4-lab/pgvector-ko:pg17}
       additional_contexts:
         artifact: ${DC_ARTIFACT_DIR:-./target/docker}
     init: true

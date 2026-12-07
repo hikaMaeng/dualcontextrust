@@ -1,7 +1,45 @@
-ARG DC_POSTGRES_IMAGE=ai4-lab/pgvector-ko:pg17
 FROM unclecode/crawl4ai:0.9.5@sha256:0b05666882bfb67f45d559a5b827839c54127b74aedd723f8ab338a3571b5fc9 AS crawler
 
-FROM ${DC_POSTGRES_IMAGE}
+FROM pgvector/pgvector:0.8.7-pg17-bookworm@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd AS pgvector-base
+
+FROM pgvector-base AS korean-search-build
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential autoconf automake libtool autotools-dev \
+        "postgresql-server-dev-${PG_MAJOR}=${PG_VERSION}" \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+
+ADD --checksum=sha256:d0e0f696fc33c2183307d4eb87ec3b17845f90b81bf843bd0981e574ee3c38cb https://bitbucket.org/eunjeon/mecab-ko/downloads/mecab-0.996-ko-0.9.2.tar.gz mecab.tar.gz
+RUN tar -xzf mecab.tar.gz \
+    && cd mecab-0.996-ko-0.9.2 \
+    && cp /usr/share/misc/config.guess /usr/share/misc/config.sub . \
+    && ./configure --prefix=/usr/local --with-dicdir=/usr/local/lib/mecab/dic/mecab-ko-dic \
+    && make -j"$(nproc)" && make install && ldconfig
+
+ADD --checksum=sha256:fd62d3d6d8fa85145528065fabad4d7cb20f6b2201e71be4081a4e9701a5b330 https://bitbucket.org/eunjeon/mecab-ko-dic/downloads/mecab-ko-dic-2.1.1-20180720.tar.gz dictionary.tar.gz
+RUN tar -xzf dictionary.tar.gz \
+    && cd mecab-ko-dic-2.1.1-20180720 \
+    && ./autogen.sh \
+    && cp /usr/share/misc/config.guess /usr/share/misc/config.sub . \
+    && ./configure --with-charset=utf8 --with-dicdir=/usr/local/lib/mecab/dic/mecab-ko-dic \
+    && make && make install \
+    && install -D /usr/local/bin/mecab /out/usr/local/bin/mecab \
+    && install -D -m 644 /usr/local/etc/mecabrc /out/usr/local/etc/mecabrc \
+    && mkdir -p /out/usr/local/lib \
+    && cp -a /usr/local/lib/libmecab.so.* /usr/local/lib/mecab /out/usr/local/lib/
+
+ADD --checksum=sha256:5e99c8b212e956dd6e7e803501aa9518db8209fada0aea1484ee6f1457da22cb https://codeload.github.com/i0seph/textsearch_ko/tar.gz/9ba24647ac35d7f490eae3d59f9bc75688af1056 textsearch-ko.tar.gz
+RUN mkdir textsearch-ko \
+    && tar -xzf textsearch-ko.tar.gz -C textsearch-ko --strip-components=1 \
+    && make -C textsearch-ko -j"$(nproc)" USE_PGXS=1 \
+    && make -C textsearch-ko USE_PGXS=1 DESTDIR=/out install
+
+FROM pgvector-base AS postgres-runtime
+COPY --from=korean-search-build /out/ /
+RUN ldconfig \
+    && printf '한국어 형태소 분석\n' | mecab | grep '^한국어[[:space:]]'
+
+FROM postgres-runtime
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates poppler-utils python3-venv \
