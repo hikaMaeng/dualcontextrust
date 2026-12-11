@@ -46,6 +46,7 @@
   "researchers.title.text": "Researchers",
   "researchers.type.label": "Researcher type",
   "researchers.type.duckduckgo.text": "DuckDuckGo web search",
+  "researchers.type.hybrid.text": "BM25 + embeddings",
   "researchers.type.pgvector.text": "Vector data",
   "researchers.type.folder.text": "Volume folder (text files)",
   "researchers.keywords.label": "Routing keywords (comma separated)",

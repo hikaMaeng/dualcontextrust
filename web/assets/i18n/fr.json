@@ -46,6 +46,7 @@
   "researchers.title.text": "Enquêteurs",
   "researchers.type.label": "Type d'enquêteur",
   "researchers.type.duckduckgo.text": "Recherche web DuckDuckGo",
+  "researchers.type.hybrid.text": "BM25 + embeddings",
   "researchers.type.pgvector.text": "Données vectorielles",
   "researchers.type.folder.text": "Dossier du volume (fichiers texte)",
   "researchers.keywords.label": "Mots-clés de routage (séparés par des virgules)",

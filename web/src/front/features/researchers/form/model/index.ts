@@ -64,13 +64,14 @@ export const blank: Form = {
 
 export function toForm(item: Researcher): Form {
   const c = item.config as Record<string, string | number | undefined>;
+  const hasDataset = (item.type === "pgvector" || item.type === "hybrid") && c.datasetId !== undefined;
   return {
     id: item.id, name: item.name, description: item.description, keywords: item.keywords.join(", "), enabled: item.enabled,
     type: item.type, procedureIds: item.procedureIds, defaultProcedureId: item.defaultProcedureId == null ? "" : String(item.defaultProcedureId), topK: String(c.topK ?? 3),
     table: String(c.table ?? ""), vectorColumn: String(c.vectorColumn ?? ""), reducedColumn: String(c.reducedColumn ?? ""),
     reducedDim: String(c.reducedDim ?? ""), textColumn: String(c.textColumn ?? ""), titleColumn: String(c.titleColumn ?? ""), path: String(c.path ?? ""), router: item.router ?? null, groupId: String(item.groupId),
-    datasetId: item.type === "pgvector" && c.datasetId !== undefined ? String(c.datasetId) : "",
-    dsSearch: item.type === "pgvector" && c.datasetId !== undefined ? searchOptionsFromConfig(item.config) : blankSearchOptions,
+    datasetId: hasDataset ? String(c.datasetId) : "",
+    dsSearch: hasDataset ? searchOptionsFromConfig(item.config) : blankSearchOptions,
     pgExtra:
       item.type === "pgvector"
         ? Object.fromEntries(Object.entries(item.config).filter(([key]) => !(c.datasetId !== undefined ? datasetEdited : pgEdited).has(key)))
@@ -98,8 +99,8 @@ export function toBody(form: Form) {
             }
           : form.type === "crawler"
             ? toCrawlerConfig(form.crawler, Number(form.topK))
-            : form.datasetId !== ""
-              ? { datasetId: Number(form.datasetId), topK: Number(form.topK), ...searchOptionsToConfig(form.dsSearch) }
+            : form.type === "hybrid" || form.datasetId !== ""
+              ? { datasetId: form.datasetId === "" ? undefined : Number(form.datasetId), topK: Number(form.topK), ...searchOptionsToConfig(form.dsSearch) }
               : {
             ...form.pgExtra,
             table: form.table, vectorColumn: form.vectorColumn, textColumn: form.textColumn, topK: Number(form.topK),

@@ -5,6 +5,6 @@ import type { DatasetReadiness, Researcher } from "dualcontext_domain/common";
  * 그 밖(옛 테이블 · 다른 타입 · ready · 값 없음)은 null: 배지 없음. ready 가 아니면 라우팅 후보에서 빠진다(설계 dataset-design 「조사원 생성 화면」).
  */
 export function pendingReadiness(item: Pick<Researcher, "type" | "datasetReadiness">): Exclude<DatasetReadiness, "ready"> | null {
-  if (item.type !== "pgvector" || item.datasetReadiness === undefined || item.datasetReadiness === "ready") return null;
+  if ((item.type !== "pgvector" && item.type !== "hybrid") || !item.datasetReadiness || item.datasetReadiness === "ready") return null;
   return item.datasetReadiness;
 }

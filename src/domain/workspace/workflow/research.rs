@@ -66,7 +66,7 @@ pub(super) async fn route_researchers(
         .enumerate()
         .map(|(index, id)| {
             let vector_capable = config.researchers.iter().any(|researcher| {
-                researcher.id == *id && researcher.kind == workspace::ResearcherKind::Pgvector
+                researcher.id == *id && researcher.kind.uses_embeddings()
             });
             let needs_procedure = config
                 .researchers
@@ -388,7 +388,7 @@ pub(super) async fn prepare_search(
         search.known_embedding = None;
         return encode(SearchStep::Ready { search, group });
     }
-    // The waiter carries the original text only for the exact term branch.
+    // Lexical searches need the original query alongside the shared embedding.
     search.input = SearchInput::Failed(String::new());
     search.known_embedding = None;
     encode(SearchStep::Need(Box::new(EmbeddingRequest {

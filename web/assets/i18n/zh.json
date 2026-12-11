@@ -46,6 +46,7 @@
   "researchers.title.text": "调查员",
   "researchers.type.label": "调查员类型",
   "researchers.type.duckduckgo.text": "DuckDuckGo 网络搜索",
+  "researchers.type.hybrid.text": "BM25 + 嵌入",
   "researchers.type.pgvector.text": "向量数据",
   "researchers.type.folder.text": "卷内文件夹(文本文件)",
   "researchers.keywords.label": "路由关键词(用逗号分隔)",

@@ -46,6 +46,7 @@
   "researchers.title.text": "Investigadores",
   "researchers.type.label": "Tipo de investigador",
   "researchers.type.duckduckgo.text": "Búsqueda web con DuckDuckGo",
+  "researchers.type.hybrid.text": "BM25 + embeddings",
   "researchers.type.pgvector.text": "Datos vectoriales",
   "researchers.type.folder.text": "Carpeta del volumen (archivos de texto)",
   "researchers.keywords.label": "Palabras clave de enrutamiento (separadas por comas)",

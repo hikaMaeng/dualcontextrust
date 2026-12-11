@@ -181,6 +181,8 @@ async fn provision_project(
              GRANT SELECT, INSERT, UPDATE ON dc_admin_runs, dc_admin_deleted_runs TO {name};
              GRANT USAGE, SELECT ON SEQUENCE dc_admin_runs_number_seq TO {name};
              GRANT SELECT, INSERT, UPDATE, DELETE ON datasets, dataset_builds, dc_dataset_uploads TO {name};
+             GRANT SELECT, INSERT, UPDATE ON dc_dataset_bm25_corpus TO {name};
+             GRANT SELECT, INSERT ON dc_dataset_bm25_chunks TO {name};
              GRANT SELECT, UPDATE ON hf_settings TO {name};
              GRANT USAGE, SELECT ON SEQUENCE datasets_id_seq, dataset_builds_id_seq TO {name};
              GRANT EXECUTE ON FUNCTION dc_prepare_dataset_table(integer,integer,integer,integer), dc_remove_dataset_table(integer,integer), dc_dataset_run_in_use(integer,integer) TO {name};

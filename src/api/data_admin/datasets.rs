@@ -298,7 +298,7 @@ async fn remove(
 
 const USED_BY: &str = "SELECT coalesce(jsonb_agg(jsonb_build_object('id',r->'id','name',r->'name') ORDER BY r->>'name'),'[]')
     FROM dc_workspace w CROSS JOIN LATERAL jsonb_array_elements(coalesce(w.config->'researchers','[]')) r
-    WHERE w.id=1 AND r->>'type'='pgvector' AND r->'config'->'datasetId'=to_jsonb($1::integer)";
+    WHERE w.id=1 AND r->>'type' IN ('pgvector','hybrid') AND r->'config'->'datasetId'=to_jsonb($1::integer)";
 
 async fn dataset(db: &deadpool_postgres::Client, id: i32) -> DataResult<Value> {
     dataset_rows(db, Some(id))
@@ -313,7 +313,7 @@ async fn dataset_rows(db: &deadpool_postgres::Client, id: Option<i32>) -> DataRe
           EXISTS (SELECT 1 FROM dataset_builds b WHERE b.dataset_id=d.id AND b.status NOT IN ('ready','failed','cancelled')),
           (SELECT coalesce(jsonb_agg(jsonb_build_object('id',r->'id','name',r->'name') ORDER BY r->>'name'),'[]')
            FROM dc_workspace w CROSS JOIN LATERAL jsonb_array_elements(coalesce(w.config->'researchers','[]')) r
-           WHERE w.id=1 AND r->>'type'='pgvector' AND r->'config'->'datasetId'=to_jsonb(d.id))
+           WHERE w.id=1 AND r->>'type' IN ('pgvector','hybrid') AND r->'config'->'datasetId'=to_jsonb(d.id))
           FROM datasets d LEFT JOIN LATERAL(SELECT * FROM dataset_builds b WHERE b.dataset_id=d.id ORDER BY id DESC LIMIT 1) latest ON true
           LEFT JOIN dataset_builds active ON active.id = d.active_build_id AND active.status='ready'
           WHERE $1::integer IS NULL OR d.id=$1 ORDER BY d.id",&[&id]).await?;

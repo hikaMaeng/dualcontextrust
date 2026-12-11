@@ -216,11 +216,11 @@ async fn build_profile(
     let source = match kind {
         "crawler" | "folder" => "titles",
         "codebase" => "symbols",
-        "pgvector" | "documents" => "chunks",
+        "pgvector" | "hybrid" | "documents" => "chunks",
         _ => "none",
     };
     let samples = match kind {
-        "pgvector" => vector_samples(db, project, &draft["config"], size).await?,
+        "pgvector" | "hybrid" => vector_samples(db, project, &draft["config"], size).await?,
         "crawler" => crawler_samples(db, project, integer(&draft["id"]), size).await?,
         "folder" | "codebase" => {
             let researcher = Researcher {

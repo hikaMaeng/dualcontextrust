@@ -7,7 +7,7 @@ let shownProject;
 let generation = 0;
 
 const kindNames = {
-  pgvector: "벡터 데이터", codebase: "코드베이스", crawler: "웹 크롤러",
+  pgvector: "벡터 데이터", hybrid: "BM25 + 임베딩", codebase: "코드베이스", crawler: "웹 크롤러",
   duckduckgo: "웹 검색", folder: "폴더", documents: "등록 문서",
 };
 const modes = { classic: "기본 조사", decompose: "질의 분해", reevaluate: "재평가 및 보강" };

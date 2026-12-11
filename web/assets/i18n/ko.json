@@ -46,6 +46,7 @@
   "researchers.title.text": "조사원",
   "researchers.type.label": "조사원 타입",
   "researchers.type.duckduckgo.text": "덕덕고 웹 검색",
+  "researchers.type.hybrid.text": "BM25 + 임베딩",
   "researchers.type.pgvector.text": "벡터 데이터",
   "researchers.type.folder.text": "볼륨 폴더(텍스트 파일)",
   "researchers.keywords.label": "라우팅 키워드(쉼표로 구분)",

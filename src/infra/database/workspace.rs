@@ -1,6 +1,7 @@
 mod browser_crawl;
 mod code_index;
 mod crawl_cache;
+mod dataset_bm25;
 mod dataset_search;
 mod files;
 mod vectors;
@@ -116,7 +117,7 @@ impl Store for Database {
     ) -> Result<BTreeSet<i32>, AppError> {
         let bound: Vec<_> = researchers
             .iter()
-            .filter(|r| r.enabled && r.kind == ResearcherKind::Pgvector)
+            .filter(|r| r.enabled && r.kind.uses_embeddings())
             .filter_map(|r| {
                 r.config["datasetId"]
                     .as_i64()
@@ -165,7 +166,7 @@ impl Store for Database {
             .iter()
             .filter(|researcher| {
                 researcher.enabled
-                    && researcher.kind == ResearcherKind::Pgvector
+                    && researcher.kind.uses_embeddings()
                     && researcher.config["datasetId"].is_i64()
                     && !researcher.config["citedDatasetBuild"].is_i64()
             })
@@ -218,7 +219,7 @@ impl Store for Database {
             .config
             .researchers
             .iter_mut()
-            .filter(|researcher| researcher.kind == ResearcherKind::Pgvector);
+            .filter(|researcher| researcher.kind.uses_embeddings());
         let datasets = researchers
             .filter_map(|researcher| {
                 let fields = researcher.config.as_object_mut()?;
@@ -264,8 +265,8 @@ impl Store for Database {
                 materials.truncate(top_k(&researcher.config, 6));
                 Ok(materials)
             }
-            ResearcherKind::Pgvector => {
-                vectors::search(self, project, &researcher.config, query, models).await
+            ResearcherKind::Pgvector | ResearcherKind::Hybrid => {
+                vectors::search(self, project, researcher, query, models, None).await
             }
             ResearcherKind::Crawler => self.collect_crawl(project, researcher, query, models).await,
             ResearcherKind::Duckduckgo => web::search(&researcher.config, query, models).await,
@@ -294,17 +295,19 @@ impl Store for Database {
                     .take(top_k(&researcher.config, 6))
                     .collect())
             }
-            ResearcherKind::Pgvector if researcher.config["datasetId"].as_i64().is_some() => {
+            ResearcherKind::Pgvector | ResearcherKind::Hybrid
+                if researcher.config["datasetId"].is_i64() =>
+            {
                 let build = researcher.config["citedDatasetBuild"]
                     .as_i64()
                     .and_then(|id| i32::try_from(id).ok())
                     .ok_or_else(|| {
                         unavailable("Dataset had no ready build when this run started")
                     })?;
-                vectors::search_at(
+                vectors::search(
                     self,
                     project,
-                    &researcher.config,
+                    researcher,
                     query,
                     models,
                     Some(build),
@@ -323,19 +326,19 @@ impl Store for Database {
         query: Option<&str>,
         models: &Models,
     ) -> Result<Vec<Material>, AppError> {
-        if researcher.kind != ResearcherKind::Pgvector {
-            return Err(unavailable("Researcher does not support a vector-only search"));
+        if !researcher.kind.uses_embeddings() {
+            return Err(unavailable("Researcher does not support embedding search"));
         }
-        vectors::search_with_vector(self, project, &researcher.config, models, embedding, query).await
+        vectors::search_with_vector(self, project, researcher, models, embedding, query).await
     }
 
     async fn search_embedding(
         &self, project: &str, researcher: &Researcher,
     ) -> Result<Option<SearchEmbedding>, AppError> {
-        if researcher.kind != ResearcherKind::Pgvector {
+        if !researcher.kind.uses_embeddings() {
             return Ok(None);
         }
-        vectors::search_embedding(self, project, &researcher.config).await.map(Some)
+        vectors::search_embedding(self, project, researcher).await.map(Some)
     }
 
     async fn collect_in_graph(

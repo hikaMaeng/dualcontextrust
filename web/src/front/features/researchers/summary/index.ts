@@ -1,7 +1,7 @@
 import type { Researcher } from "dualcontext_domain/common";
 
 /** 목록 둘째 줄에 보일 「어디서 가져오나」. kind 마다 문구 키가 따로 있다(값은 표시하는 쪽이 붙인다). */
-export type SourceKind = "table" | "folder" | "git" | "directory" | "crawler" | "web";
+export type SourceKind = "dataset" | "table" | "folder" | "git" | "directory" | "crawler" | "web";
 export type SourceSummary = { kind: SourceKind; value: string };
 
 const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
@@ -13,6 +13,8 @@ const text = (value: unknown): string => (typeof value === "string" ? value.trim
 export function summarizeSource(item: Pick<Researcher, "type" | "config">): SourceSummary {
   const config = (item.config ?? {}) as Record<string, unknown>;
   switch (item.type) {
+    case "hybrid":
+      return { kind: "dataset", value: typeof config.datasetId === "number" ? String(config.datasetId) : "" };
     case "pgvector":
       return { kind: "table", value: text(config.table) };
     case "folder":

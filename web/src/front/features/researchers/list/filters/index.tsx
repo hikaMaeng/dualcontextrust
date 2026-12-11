@@ -11,6 +11,7 @@ type Props = { query: ResearcherQuery; procedures: Procedure[]; onQuery: (query:
 
 const types: { value: ResearcherType; label: PARENT }[] = [
   { value: "pgvector", label: PARENT.RESEARCHERS_TYPE_PGVECTOR_TEXT },
+  { value: "hybrid", label: PARENT.RESEARCHERS_TYPE_HYBRID_TEXT },
   { value: "duckduckgo", label: PARENT.RESEARCHERS_TYPE_DUCKDUCKGO_TEXT },
   { value: "folder", label: PARENT.RESEARCHERS_TYPE_FOLDER_TEXT },
   { value: "codebase", label: PARENT.RESEARCHERS_TYPE_CODEBASE_TEXT },

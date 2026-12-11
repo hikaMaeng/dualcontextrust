@@ -44,6 +44,22 @@ CREATE INDEX IF NOT EXISTS dataset_builds_dataset ON dataset_builds (dataset_id,
 CREATE INDEX IF NOT EXISTS dc_dataset_builds_open ON dataset_builds (id)
     WHERE dc_native AND status NOT IN ('ready','failed','cancelled');
 
+CREATE TABLE IF NOT EXISTS dc_dataset_bm25_corpus (
+    build_id integer PRIMARY KEY REFERENCES dataset_builds(id) ON DELETE CASCADE,
+    n bigint NOT NULL DEFAULT 0,
+    avgdl double precision NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS dc_dataset_bm25_chunks (
+    build_id integer NOT NULL REFERENCES dc_dataset_bm25_corpus(build_id) ON DELETE CASCADE,
+    id bigint NOT NULL,
+    lexemes tsvector NOT NULL,
+    length bigint NOT NULL,
+    PRIMARY KEY (build_id, id)
+);
+
+CREATE INDEX IF NOT EXISTS dc_dataset_bm25_lexemes ON dc_dataset_bm25_chunks USING gin (lexemes);
+
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'datasets_active_build_fk' AND conrelid = 'public.datasets'::regclass) THEN
@@ -114,7 +130,7 @@ RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog, public AS $$
         CROSS JOIN LATERAL jsonb_array_elements(r.pinned_job#>'{settings,config,researchers}') source
         WHERE r.pinned_job IS NOT NULL AND r.failure IS NULL
           AND r.snapshot->>'termination' IS NULL AND (r.deadline_at IS NULL OR r.deadline_at>now())
-          AND source->>'type'='pgvector' AND source->'config'->'datasetId'=to_jsonb(dataset)
+          AND source->>'type' IN ('pgvector','hybrid') AND source->'config'->'datasetId'=to_jsonb(dataset)
           AND (build IS NULL OR NOT (source->'config' ? 'citedDatasetBuild')
                OR source->'config'->'citedDatasetBuild'=to_jsonb(build))
     )
@@ -134,6 +150,7 @@ BEGIN
         RETURN false;
     END IF;
     EXECUTE format('DROP TABLE IF EXISTS public.%I', table_key);
+    DELETE FROM public.dc_dataset_bm25_corpus WHERE build_id = build;
     DELETE FROM public.dc_legacy_sources WHERE table_name = table_key;
     UPDATE public.dataset_builds SET table_name = NULL WHERE id = build AND dataset_id = dataset;
     RETURN true;

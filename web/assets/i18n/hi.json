@@ -46,6 +46,7 @@
   "researchers.title.text": "अन्वेषक",
   "researchers.type.label": "अन्वेषक का प्रकार",
   "researchers.type.duckduckgo.text": "DuckDuckGo वेब खोज",
+  "researchers.type.hybrid.text": "BM25 + एम्बेडिंग",
   "researchers.type.pgvector.text": "वेक्टर डेटा",
   "researchers.type.folder.text": "वॉल्यूम फ़ोल्डर (टेक्स्ट फ़ाइलें)",
   "researchers.keywords.label": "रूटिंग कीवर्ड (अल्पविराम से अलग)",

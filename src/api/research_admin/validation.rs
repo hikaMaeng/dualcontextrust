@@ -139,12 +139,14 @@ fn source_config(kind: &str, config: &mut Value, datasets: &[Value]) -> Result<(
         "folder" => {
             required_text(config, "path")?;
         }
-        "pgvector" => {
+        "pgvector" | "hybrid" => {
             if let Some(dataset) = optional_integer(config, "datasetId", 1, i32::MAX)? {
                 if !datasets.iter().any(|row| row["id"] == dataset) {
                     return Err(bad(format!("dataset {dataset} not found")));
                 }
                 optional_integer(config, "perDoc", 1, 20)?;
+            } else if kind == "hybrid" {
+                return Err(bad("datasetId is required for hybrid search"));
             } else {
                 for field in ["table", "vectorColumn", "textColumn"] {
                     if !identifier(&required_text(config, field)?) {

@@ -296,8 +296,10 @@ async fn run_plan(
 }
 
 #[tokio::test]
-async fn researcher_searches_share_embedding_and_preserve_exact_search_input() {
-    let (store, count, server) = fixture(false, "").await;
+async fn hybrid_search_shares_embeddings_and_keeps_the_original_query() {
+    let (mut store, count, server) = fixture(false, "").await;
+    Arc::get_mut(&mut store).unwrap().config.researchers[1].kind =
+        super::super::ResearcherKind::Hybrid;
     let (result, events) = run_workflow(store.clone(), true).await;
     assert_eq!(count.load(Ordering::SeqCst), 1);
     let mut seen = store.observed_vectors.lock().unwrap().clone();

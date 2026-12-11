@@ -38,6 +38,7 @@ import { SourceCard } from "./source";
 export type DatasetSectionProps = {
   /** 조사원 config.datasetId. 없으면 null. */
   datasetId: number | null;
+  required?: boolean;
   /** 옛 테이블 조사원이면 config.table, 아니면 null. */
   legacyTable: string | null;
   onChange: (datasetId: number | null) => void;
@@ -47,7 +48,7 @@ export type DatasetSectionProps = {
 /** 미리보기 요청을 보내기 전 기다리는 시간(입력 중 연속 요청을 줄인다). */
 const previewDelayMs = 500;
 
-export function DatasetSection({ datasetId, legacyTable, onChange, t }: DatasetSectionProps) {
+export function DatasetSection({ datasetId, required, legacyTable, onChange, t }: DatasetSectionProps) {
   /** 데이터셋 목록. 키: 데이터셋 id · 범위: 이 영역 · 수명: 폼이 열려 있는 동안 · 상한: 서버 목록 크기 · 비우는 주체: 언마운트. */
   const [datasets, setDatasets] = useState<Dataset[] | null>(null);
   const [listStatus, setListStatus] = useState<"loading" | "ready" | "failed">("loading");
@@ -139,6 +140,7 @@ export function DatasetSection({ datasetId, legacyTable, onChange, t }: DatasetS
       <legend className="px-1 text-sm text-muted">{t[RSC.DATASETS_SECTION_TITLE_TEXT]}</legend>
       <p className="max-w-3xl text-sm text-muted">{t[RSC.DATASETS_SECTION_INTRO_MESSAGE]}</p>
       <DatasetPicker
+        required={required}
         datasets={datasets}
         listStatus={listStatus}
         selected={selected}

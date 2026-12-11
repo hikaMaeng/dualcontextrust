@@ -14,6 +14,7 @@ type Props = {
   datasets: Dataset[] | null;
   listStatus: "loading" | "ready" | "failed";
   selected: Dataset | null;
+  required?: boolean;
   /** 옛 테이블 조사원이면 그 테이블 이름. */
   legacyTable: string | null;
   mode: SectionMode;
@@ -44,7 +45,7 @@ function sourceDetail(source: DatasetSource): string {
  * 기존 데이터셋 선택과 관리: 고르기(준비 상태 함께) · 새로 · 편집 · 다시 동기화(폴더 · HF) · 삭제.
  * 조사원이 참조 중이면 삭제 버튼을 막고 이유(참조 조사원 이름)를 보인다. 서버가 409 로 막아도 같은 이유를 보인다.
  */
-export function DatasetPicker({ datasets, listStatus, selected, legacyTable, mode, onSelect, onNew, onEdit, onClose, onBuild, onDeleted, t }: Props) {
+export function DatasetPicker({ datasets, listStatus, selected, required, legacyTable, mode, onSelect, onNew, onEdit, onClose, onBuild, onDeleted, t }: Props) {
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<RSC | null>(null);
   /** 서버가 409 로 알려 준 참조 조사원(목록 값보다 최신일 수 있다). 다른 데이터셋을 고르면 비운다. */
@@ -95,7 +96,7 @@ export function DatasetPicker({ datasets, listStatus, selected, legacyTable, mod
       <div className="flex flex-wrap items-end gap-2">
         <div className="min-w-56 flex-1">
           <Field label={t[RSC.DATASETS_PICKER_SELECT_LABEL]}>
-            <Select data-testid="dataset-select" disabled={mode !== "view" || datasets === null} value={selected === null ? "" : String(selected.id)} onChange={(event) => select(event.target.value)}>
+            <Select data-testid="dataset-select" required={required} disabled={mode !== "view" || datasets === null} value={selected === null ? "" : String(selected.id)} onChange={(event) => select(event.target.value)}>
               <option value="">{t[RSC.DATASETS_PICKER_NONE_TEXT]}</option>
               {(datasets ?? []).map((item) => (
                 <option key={item.id} value={String(item.id)}>{`${item.name} — ${t[readinessKeys[item.readiness]]}`}</option>

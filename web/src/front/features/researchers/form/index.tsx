@@ -33,6 +33,7 @@ type Props = {
 export function ResearcherForm({ item, procedures, groups, individualPrompt, onSaved, onDeleted, t }: Props) {
   const [form, setForm] = useState<Form>(item ? toForm(item) : blank);
   const [state, setState] = useState<"idle" | "saved" | "failed">("idle");
+  const usesDataset = form.type === "pgvector" || form.type === "hybrid";
 
   const set = <K extends keyof Form>(key: K, value: Form[K]) => setForm((current) => ({ ...current, [key]: value }));
   /** 연결을 바꾸면 기본 프로시저 선택지도 따라간다: 연결이 해제된 프로시저가 기본으로 남지 않게 한다. */
@@ -45,7 +46,8 @@ export function ResearcherForm({ item, procedures, groups, individualPrompt, onS
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     // 검색 옵션이 서버 범위를 벗어나면 보내지 않는다(칸 아래에 이유가 보인다).
-    if (form.type === "pgvector" && form.datasetId !== "" && searchOptionProblems(form.dsSearch).length > 0) {
+    if ((form.type === "hybrid" && form.datasetId === "") ||
+        (usesDataset && form.datasetId !== "" && searchOptionProblems(form.dsSearch).length > 0)) {
       setState("failed");
       return;
     }
@@ -82,21 +84,23 @@ export function ResearcherForm({ item, procedures, groups, individualPrompt, onS
       <Field label={t[RSC.RESEARCHERS_TYPE_LABEL]}>
         <Select value={form.type} onChange={(e) => set("type", e.target.value as ResearcherType)}>
           <option value="pgvector">{t[RSC.RESEARCHERS_TYPE_PGVECTOR_TEXT]}</option>
+          <option value="hybrid">{t[RSC.RESEARCHERS_TYPE_HYBRID_TEXT]}</option>
           <option value="duckduckgo">{t[RSC.RESEARCHERS_TYPE_DUCKDUCKGO_TEXT]}</option>
           <option value="folder">{t[RSC.RESEARCHERS_TYPE_FOLDER_TEXT]}</option>
           <option value="codebase">{t[RSC.RESEARCHERS_TYPE_CODEBASE_TEXT]}</option>
           <option value="crawler">{t[RSC.RESEARCHERS_TYPE_CRAWLER_TEXT]}</option>
         </Select>
       </Field>
-      {form.type === "pgvector" && (
+      {usesDataset && (
         <DatasetSection
+          required={form.type === "hybrid"}
           datasetId={form.datasetId === "" ? null : Number(form.datasetId)}
-          legacyTable={form.datasetId === "" && form.table !== "" ? form.table : null}
+          legacyTable={form.type === "pgvector" && form.datasetId === "" && form.table !== "" ? form.table : null}
           onChange={(datasetId) => set("datasetId", datasetId === null ? "" : String(datasetId))}
           t={t}
         />
       )}
-      {form.type === "pgvector" && form.datasetId !== "" && <DatasetSearchOptions value={form.dsSearch} onChange={(next) => set("dsSearch", next)} t={t} />}
+      {usesDataset && form.datasetId !== "" && <DatasetSearchOptions value={form.dsSearch} onChange={(next) => set("dsSearch", next)} t={t} />}
       {form.type === "folder" && <Field label={t[RSC.RESEARCHERS_FOLDER_PATH_LABEL]}><Input value={form.path} onChange={(e) => set("path", e.target.value)} /></Field>}
       {form.type === "codebase" && (
         <div className="grid gap-3 sm:grid-cols-2">

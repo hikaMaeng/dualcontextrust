@@ -46,6 +46,7 @@
   "researchers.title.text": "الباحثون",
   "researchers.type.label": "نوع الباحث",
   "researchers.type.duckduckgo.text": "بحث ويب عبر DuckDuckGo",
+  "researchers.type.hybrid.text": "BM25 + التضمين",
   "researchers.type.pgvector.text": "بيانات متجهة",
   "researchers.type.folder.text": "مجلد في الوحدة (ملفات نصية)",
   "researchers.keywords.label": "كلمات التوجيه المفتاحية (مفصولة بفواصل)",

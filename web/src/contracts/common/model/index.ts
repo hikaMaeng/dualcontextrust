@@ -4,7 +4,7 @@ import type { DatasetReadiness } from "./dataset/index.js";
  * 조사원 타입. pgvector 는 「벡터 데이터」: config.datasetId(데이터셋, 새 방식) 또는 config.table(옛 테이블 직접 지정, 호환)을 갖는다.
  * 설정 모양은 dataset/types.ts 의 DatasetResearcherConfig · TableResearcherConfig.
  */
-export type ResearcherType = "duckduckgo" | "pgvector" | "folder" | "codebase" | "crawler";
+export type ResearcherType = "duckduckgo" | "pgvector" | "hybrid" | "folder" | "codebase" | "crawler";
 
 /**
  * 조사원: 출처마다 하나. 원재료를 모을 뿐 해석하지 않는다.

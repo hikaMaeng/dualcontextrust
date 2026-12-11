@@ -1,6 +1,12 @@
-use super::{dataset_search::identifiers, source_error, top_k, unavailable, Database};
+use super::{
+    dataset_search::{identifiers, DatasetQuery},
+    source_error, top_k, unavailable, Database,
+};
 use crate::domain::{
-    workspace::{cosine, evidence::captured_citation, EmbeddingRef, Material, Models, Researcher, SearchEmbedding},
+    workspace::{
+        cosine, evidence::captured_citation, EmbeddingRef, Material, Models, Researcher,
+        ResearcherKind, SearchEmbedding,
+    },
     AppError,
 };
 use serde_json::Value;
@@ -9,27 +15,25 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) async fn search(
     database: &Database,
     project: &str,
-    config: &Value,
-    query: &str,
-    models: &Models,
-) -> Result<Vec<Material>, AppError> {
-    search_at(database, project, config, query, models, None).await
-}
-
-pub(super) async fn search_at(
-    database: &Database,
-    project: &str,
-    config: &Value,
+    researcher: &Researcher,
     query: &str,
     models: &Models,
     dataset_build: Option<i32>,
 ) -> Result<Vec<Material>, AppError> {
-    let dataset = config["datasetId"]
-        .as_i64()
-        .and_then(|id| i32::try_from(id).ok());
-    if let Some(dataset) = dataset {
+    let config = &researcher.config;
+    if let Some(dataset) = dataset_id(researcher)? {
         let result = database
-            .dataset_search_at(project, dataset, dataset_build, query, config, models)
+            .dataset_search_query(
+                project,
+                (dataset, dataset_build),
+                DatasetQuery {
+                    text: Some(query),
+                    reference: None,
+                    hybrid: researcher.kind == ResearcherKind::Hybrid,
+                },
+                config,
+                models,
+            )
             .await?;
         return Ok(dataset_materials(dataset, result));
     }
@@ -69,15 +73,42 @@ enum TableQuery<'a> {
 }
 
 pub(super) async fn search_with_vector(
-    database: &Database, project: &str, config: &Value, models: &Models,
-    embedding: &EmbeddingRef, query: Option<&str>,
+    database: &Database,
+    project: &str,
+    researcher: &Researcher,
+    models: &Models,
+    embedding: &EmbeddingRef,
+    query: Option<&str>,
 ) -> Result<Vec<Material>, AppError> {
-    if let Some(dataset) = config["datasetId"].as_i64().and_then(|id| i32::try_from(id).ok()) {
+    let config = &researcher.config;
+    if let Some(dataset) = dataset_id(researcher)? {
         let build = pinned_build(config)?;
-        let result = database.dataset_search_with_embedding(project, dataset, Some(build), query, config, models, Some(embedding)).await?;
+        let result = database
+            .dataset_search_query(
+                project,
+                (dataset, Some(build)),
+                DatasetQuery {
+                    text: query,
+                    reference: Some(embedding),
+                    hybrid: researcher.kind == ResearcherKind::Hybrid,
+                },
+                config,
+                models,
+            )
+            .await?;
         return Ok(dataset_materials(dataset, result));
     }
     search_table(database, project, config, models, TableQuery::Vector(embedding, query)).await
+}
+
+fn dataset_id(researcher: &Researcher) -> Result<Option<i32>, AppError> {
+    let dataset = researcher.config["datasetId"]
+        .as_i64()
+        .and_then(|id| i32::try_from(id).ok());
+    if dataset.is_none() && researcher.kind == ResearcherKind::Hybrid {
+        return Err(unavailable("Hybrid search requires a dataset"));
+    }
+    Ok(dataset)
 }
 
 fn pinned_build(config: &Value) -> Result<i32, AppError> {
@@ -86,10 +117,17 @@ fn pinned_build(config: &Value) -> Result<i32, AppError> {
 }
 
 pub(super) async fn search_embedding(
-    database: &Database, project: &str, config: &Value,
+    database: &Database,
+    project: &str,
+    researcher: &Researcher,
 ) -> Result<SearchEmbedding, AppError> {
-    if let Some(dataset) = config["datasetId"].as_i64().and_then(|id| i32::try_from(id).ok()) {
-        return database.dataset_embedding(project, dataset, pinned_build(config)?, config).await;
+    let config = &researcher.config;
+    if let Some(dataset) = dataset_id(researcher)? {
+        let mut profile = database
+            .dataset_embedding(project, dataset, pinned_build(config)?, config)
+            .await?;
+        profile.needs_text |= researcher.kind == ResearcherKind::Hybrid;
+        return Ok(profile);
     }
     table(database, project, config).await?;
     Ok(SearchEmbedding {

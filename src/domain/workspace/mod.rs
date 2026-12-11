@@ -197,10 +197,17 @@ pub struct Researcher {
 pub enum ResearcherKind {
     Documents,
     Pgvector,
+    Hybrid,
     Duckduckgo,
     Folder,
     Codebase,
     Crawler,
+}
+
+impl ResearcherKind {
+    pub(crate) fn uses_embeddings(self) -> bool {
+        matches!(self, Self::Pgvector | Self::Hybrid)
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

@@ -1,12 +1,14 @@
 import type { Procedure, Researcher } from "dualcontext_domain/common";
 import type { Texts } from "../../../../i18n";
 import { ReadinessBadge } from "../../../datasets/readiness-badge";
+import { RSC as DATASET } from "../../../datasets/resource";
 import { RSC as PARENT } from "../../resource";
 import { viewHash } from "../../route";
 import { summarizeSource, type SourceKind } from "../../summary";
 import { RSC } from "./resource";
 
-const sourceLabel: Record<SourceKind, RSC> = {
+const sourceLabel: Record<SourceKind, RSC | DATASET> = {
+  dataset: DATASET.DATASETS_SECTION_TITLE_TEXT,
   table: RSC.RESEARCHERS_ITEM_SOURCE_TABLE_LABEL,
   folder: RSC.RESEARCHERS_ITEM_SOURCE_FOLDER_LABEL,
   git: RSC.RESEARCHERS_ITEM_SOURCE_GIT_LABEL,
@@ -16,6 +18,7 @@ const sourceLabel: Record<SourceKind, RSC> = {
 };
 const typeLabel: Record<Researcher["type"], PARENT> = {
   pgvector: PARENT.RESEARCHERS_TYPE_PGVECTOR_TEXT,
+  hybrid: PARENT.RESEARCHERS_TYPE_HYBRID_TEXT,
   duckduckgo: PARENT.RESEARCHERS_TYPE_DUCKDUCKGO_TEXT,
   folder: PARENT.RESEARCHERS_TYPE_FOLDER_TEXT,
   codebase: PARENT.RESEARCHERS_TYPE_CODEBASE_TEXT,

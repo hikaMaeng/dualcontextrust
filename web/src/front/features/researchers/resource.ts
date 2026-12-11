@@ -3,6 +3,7 @@ export enum RSC {
   RESEARCHERS_TYPE_LABEL = "researchers.type.label",
   RESEARCHERS_TYPE_DUCKDUCKGO_TEXT = "researchers.type.duckduckgo.text",
   RESEARCHERS_TYPE_PGVECTOR_TEXT = "researchers.type.pgvector.text",
+  RESEARCHERS_TYPE_HYBRID_TEXT = "researchers.type.hybrid.text",
   RESEARCHERS_TYPE_FOLDER_TEXT = "researchers.type.folder.text",
   RESEARCHERS_TYPE_CRAWLER_TEXT = "researchers.type.crawler.text",
   RESEARCHERS_KEYWORDS_LABEL = "researchers.keywords.label",
