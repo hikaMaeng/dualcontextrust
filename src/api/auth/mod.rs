@@ -338,7 +338,7 @@ async fn login(
     let Some(email) = accounts::email(&input.email) else {
         return Err(unauthorized());
     };
-    if !accounts::valid_password(&input.password) {
+    if !accounts::valid_password_input(&input.password) {
         return Err(unauthorized());
     }
     input.email = email;
@@ -376,8 +376,8 @@ async fn change_password(
     Json(input): Json<PasswordChange>,
 ) -> AuthResult {
     let user = auth.user().await.ok_or_else(unauthorized)?;
-    if !accounts::valid_password(&input.current_password)
-        || !accounts::valid_password(&input.new_password)
+    if !accounts::valid_password_input(&input.current_password)
+        || !accounts::valid_new_password(&input.new_password)
     {
         return Err((
             StatusCode::BAD_REQUEST,

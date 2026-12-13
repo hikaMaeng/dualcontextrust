@@ -100,8 +100,12 @@ pub(super) fn email(value: &str) -> Option<String> {
     Some(value.to_ascii_lowercase())
 }
 
-pub(super) fn valid_password(password: &str) -> bool {
-    (12..=256).contains(&password.len()) && !password.contains(['\r', '\n', '\0'])
+pub(super) fn valid_password_input(password: &str) -> bool {
+    (1..=256).contains(&password.len()) && !password.contains(['\r', '\n', '\0'])
+}
+
+pub(super) fn valid_new_password(password: &str) -> bool {
+    password.len() >= 12 && valid_password_input(password)
 }
 
 pub(super) async fn make_hash(password: String) -> Result<String, Failure> {
@@ -144,7 +148,7 @@ pub(crate) async fn account_command(
             let mut password = String::new();
             stdin().take(260).read_to_string(&mut password).await?;
             let password = password.trim_end_matches(['\r', '\n']);
-            if !valid_password(password) {
+            if !valid_new_password(password) {
                 return Err("Password must be 12 to 256 UTF-8 bytes on one line".into());
             }
             let hash = make_hash(password.to_owned()).await?;
@@ -170,4 +174,20 @@ pub(crate) async fn account_command(
         _ => return Err("Use account set-password or account remove".into()),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{valid_new_password, valid_password_input};
+
+    #[test]
+    fn accepts_short_stored_passwords_without_lowering_the_new_password_minimum() {
+        assert!(valid_password_input("short-key"));
+        assert!(!valid_new_password("short-key"));
+        assert!(valid_new_password("long-password"));
+        for invalid in ["", "\0", "password\nextra"] {
+            assert!(!valid_password_input(invalid));
+            assert!(!valid_new_password(invalid));
+        }
+    }
 }
