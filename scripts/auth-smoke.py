@@ -1,0 +1,122 @@
+import argparse
+from http.client import HTTPConnection, HTTPSConnection
+from http.cookies import SimpleCookie
+import json
+import os
+import secrets
+from urllib.parse import urlsplit
+
+
+class Client:
+    def __init__(self, base):
+        self.url = urlsplit(base)
+        self.secure = self.url.scheme == "https"
+        if not self.secure and not (
+            self.url.scheme == "http" and self.url.hostname in ("localhost", "127.0.0.1", "::1")
+        ):
+            raise ValueError("Use an HTTPS or loopback HTTP origin")
+        if self.url.username or self.url.password or self.url.path or self.url.query or self.url.fragment:
+            raise ValueError("Supply an origin without a path or credentials")
+        self.origin = base
+        self.cookie = ""
+
+    def call(self, method, path, status, body=None, *, origin=None, bearer=None, remember=True):
+        connect = HTTPSConnection if self.secure else HTTPConnection
+        connection = connect(self.url.hostname, self.url.port, timeout=15)
+        headers = {"Cookie": self.cookie} if self.cookie else {}
+        if origin is not None:
+            headers["Origin"] = origin
+        if bearer is not None:
+            headers["Authorization"] = "Bearer " + bearer
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(body)
+        try:
+            connection.request(method, path, body, headers)
+            response = connection.getresponse()
+            assert response.status == status, f"{method} {path}: expected {status}, received {response.status}"
+            if path.startswith("/api/"):
+                assert response.getheader("Cache-Control") == "no-store"
+            cookie = SimpleCookie(response.getheader("Set-Cookie", ""))
+            if cookie and remember:
+                name = "__Host-dc_session" if self.secure else "dc_session"
+                session = cookie[name]
+                assert bool(session["secure"]) == self.secure
+                if session.value:
+                    assert session["httponly"] and session["samesite"].lower() == "strict"
+                    assert session["path"] == "/" and not session["domain"]
+                self.cookie = f"{name}={session.value}" if session.value else ""
+            return response.read()
+        finally:
+            connection.close()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("origin")
+    parser.add_argument("--project", default="default")
+    parser.add_argument("--change-password", action="store_true", help="Use with a disposable test account")
+    args = parser.parse_args()
+    base = args.origin.rstrip("/")
+    email = os.environ["DC_AUTH_SMOKE_EMAIL"]
+    password = os.environ["DC_AUTH_SMOKE_PASSWORD"]
+    key = os.environ["DC_HTTP_API_KEY"]
+    session_path = "/api/auth/session"
+    login_path = "/api/auth/login"
+    logout_path = "/api/auth/logout"
+    pass_path = "/api/auth/password"
+    changed = secrets.token_urlsafe(30)
+    login = {"email": email, "password": password}
+    current = Client(base)
+    other = Client(base)
+
+    current.call("GET", "/health", 200)
+    current.call("GET", f"/projects/{args.project}", 200)
+    assert b"/assets/workspace.js" not in current.call("GET", "/compact", 200)
+    for private_path in (session_path, "/api/projects", "/api/project-catalog",
+                         f"/projects/{args.project}/api/admin/status"):
+        current.call("GET", private_path, 401)
+    current.call("POST", login_path, 403, login)
+    current.call("POST", login_path, 403, login, origin="https://other.invalid")
+    wrong_scheme = base.replace("https:", "http:") if current.secure else base.replace("http:", "https:")
+    current.call("POST", login_path, 403, login, origin=wrong_scheme)
+    current.call("POST", login_path, 401, {**login, "password": "incorrect-password"}, origin=base)
+    assert not current.cookie
+    assert json.loads(current.call("POST", login_path, 200, login, origin=base))["email"] == email
+    assert current.cookie
+    assert json.loads(current.call("GET", session_path, 200))["email"] == email
+    current.call("GET", "/api/project-catalog", 200)
+    assert b"/assets/workspace.js" in current.call("GET", "/compact", 200)
+    current.call("POST", logout_path, 403)
+    current.call("POST", "/api/project-catalog", 403, {}, origin="https://other.invalid")
+
+    rpc = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+           "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                      "clientInfo": {"name": "auth-smoke", "version": "1"}}}
+    for prefix in ("/api/projects", "/projects"):
+        mcp = f"{prefix}/{args.project}/mcp"
+        other.call("POST", mcp, 401, rpc)
+        other.call("POST", mcp, 401, rpc, bearer="incorrect-key")
+        result = json.loads(other.call("POST", mcp, 200, rpc, bearer=key))
+        assert "result" in result and result["id"] == 1
+    other.call("GET", "/api/project-catalog", 401, bearer=key)
+
+    if args.change_password:
+        other.call("POST", login_path, 200, login, origin=base)
+        current.call("POST", pass_path, 204, {"currentPassword": password, "newPassword": changed}, origin=base)
+        other.call("GET", session_path, 401)
+        current.call("POST", login_path, 401, login, origin=base)
+        new_login = {**login, "password": changed}
+        current.call("POST", login_path, 200, new_login, origin=base)
+        current.call("POST", pass_path, 204, {"currentPassword": changed, "newPassword": password}, origin=base)
+        current.call("POST", login_path, 200, login, origin=base)
+
+    old_cookie = current.cookie
+    current.call("POST", logout_path, 204, origin=base)
+    current.cookie = old_cookie
+    current.call("GET", session_path, 401)
+    print("auth smoke passed over " + current.url.scheme)
+
+
+if __name__ == "__main__":
+    main()

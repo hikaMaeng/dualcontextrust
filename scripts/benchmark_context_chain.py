@@ -1,14 +1,17 @@
 """Compare DualContext HTTP/MCP deployments on the same synthetic corpus and model."""
 
 import argparse
+import atexit
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import hashlib
+from http.cookiejar import CookieJar
 import ipaddress
 import json
 import math
+import os
 from pathlib import Path
 import random
 import re
@@ -19,6 +22,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import (
     HTTPRedirectHandler,
+    HTTPCookieProcessor,
     ProxyHandler,
     Request,
     build_opener,
@@ -27,6 +31,7 @@ from urllib.request import (
 
 PRODUCTION_PORTS = {18080, 18081, 18083}
 MCP_FIELD = re.compile(r"\b([a-z_]+)=([a-z0-9]+)\b")
+SESSIONS = {}
 
 
 @dataclass(frozen=True)
@@ -106,9 +111,11 @@ def fetch(base, path, timeout, method="GET", body=None, expected=(200,)):
     request = Request(base + path, data=contents, method=method, headers={
         "Accept": "application/json",
         "Content-Type": "application/json",
+        "Origin": base,
     })
+    opener = SESSIONS.get(base) or build_opener(ProxyHandler({}), RejectRedirects())
     try:
-        with build_opener(ProxyHandler({}), RejectRedirects()).open(request, timeout=timeout) as response:
+        with opener.open(request, timeout=timeout) as response:
             if response.status not in expected:
                 raise BenchError(f"{method} {path} returned HTTP {response.status}")
             response_body = response.read()
@@ -128,6 +135,29 @@ def check_url(url, *, origin_only):
     ):
         raise ValueError("Use an HTTP(S) URL without credentials, query, or fragment")
     return parsed
+
+
+def open_session(name, base):
+    prefix = f"DC_BENCHMARK_{name}_"
+    email = os.environ.get(prefix + "EMAIL")
+    password = os.environ.get(prefix + "PASSWORD")
+    if not email and not password:
+        return
+    if not email or not password:
+        raise BenchError(f"Set both {prefix}EMAIL and {prefix}PASSWORD")
+    parsed = check_url(base, origin_only=True)
+    if parsed.scheme != "https" and parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
+        raise BenchError("Use HTTPS or loopback HTTP for benchmark credentials")
+    SESSIONS[base] = build_opener(ProxyHandler({}), RejectRedirects(), HTTPCookieProcessor(CookieJar()))
+    fetch(base, "/api/auth/login", 10, "POST", {"email": email, "password": password})
+
+    def logout():
+        try:
+            fetch(base, "/api/auth/logout", 5, "POST", expected=(204,))
+        except BenchError:
+            pass
+
+    atexit.register(logout)
 
 
 def endpoint(value, allow_production):
@@ -407,9 +437,10 @@ def main():
     transports = ("http", "mcp") if options.transport == "both" else (options.transport,)
     cases = [case for case in CASES if not options.case or case.name in options.case]
     modes = [(name, base, f"bench-{stamp}-{index}") for index, (name, base) in enumerate(endpoints)]
-    for _, base, _ in modes:
+    for name, base, _ in modes:
         if fetch(base, "/health", 5).get("status") != "ok":
             raise BenchError(f"{base} did not report healthy")
+        open_session(name, base)
         fetch(base, "/api/project-catalog", 5)
     for name, base, project in modes:
         print(f"Seeding {name} project {project}", flush=True)

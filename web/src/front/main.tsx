@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import { Activity, Cable, FlaskConical, GitBranch, History, ListChecks, Network, PenLine, Search, Settings } from "lucide-react";
 import { Button } from "./components/ui/button";
+import { AccountMenu, AuthGate } from "./features/auth";
 import { PlanView } from "./features/plan";
 import { ProceduresView } from "./features/procedures";
 import { ProjectCreate, ProjectDeleteStatus, ProjectNavigation, useProjectCatalog } from "./features/projects";
@@ -24,13 +25,6 @@ const t = texts(language);
 const oldHash = window.location.pathname === "/" ? window.location.hash : "";
 const compactRoute = /^#(?:datasets|runs\/[0-9a-f-]{36})$/.test(oldHash);
 if (compactRoute) window.location.replace(`/compact${oldHash}`);
-else if (/^#(?:researchers|procedures|routing|plan|writers|settings|try|runs|mcp)(?:\/.*)?$/.test(oldHash)) {
-  void fetch("/api/projects").then((response) => response.ok ? response.json() as Promise<string[]> : [])
-    .then(([project]) => {
-      if (project) window.location.replace(`${projectPath(project)}${oldHash.replace(/^#routing/, "#router")}`);
-    })
-    .catch(() => undefined);
-}
 
 document.documentElement.lang = language;
 document.documentElement.dir = direction(language);
@@ -86,7 +80,7 @@ function RuntimeStatus({ project }: { project: string | null }) {
   );
 }
 
-function App() {
+function App({ email }: { email: string }) {
   const project = activeProject();
   const [page, setPage] = useState<Page>(fromHash);
   const catalog = useProjectCatalog();
@@ -100,6 +94,16 @@ function App() {
     const onHash = () => setPage(fromHash());
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  useEffect(() => {
+    if (!compactRoute && /^#(?:researchers|procedures|routing|plan|writers|settings|try|runs|mcp)(?:\/.*)?$/.test(oldHash)) {
+      void fetch("/api/projects").then((response) => response.ok ? response.json() as Promise<string[]> : [])
+        .then(([project]) => {
+          if (project) window.location.replace(`${projectPath(project)}${oldHash.replace(/^#routing/, "#router")}`);
+        })
+        .catch(() => undefined);
+    }
   }, []);
 
   useEffect(() => {
@@ -122,6 +126,7 @@ function App() {
           </nav>
         </ProjectNavigation>
         {(!project || showProject) && <RuntimeStatus project={project} />}
+        <AccountMenu email={email} ko={language === "ko"} />
       </aside>
       <main className="workspace-main min-w-0 flex-1 p-8">
         {!project && <ProjectCreate t={t} />}
@@ -156,6 +161,10 @@ function McpConnection({ project }: { project: string }) {
       {tools.map(([name, value]) => <div key={name} className="grid gap-3 rounded-lg border border-line bg-card p-4">
         <h2 className="text-sm font-semibold">{name}</h2>
         <code className="text-sm break-all text-muted">{value}</code>
+        {name === "HTTP" && <p className="text-sm text-muted">
+          {ko ? "클라이언트의 Authorization 헤더에 Bearer 키(DC_HTTP_API_KEY)를 설정하세요."
+            : "Set the client's Authorization header to Bearer followed by the DC_HTTP_API_KEY value."}
+        </p>}
         <Button className="w-fit" variant="outline" size="sm" onClick={() => {
           void navigator.clipboard.writeText(value).then(
             () => setStatus(ko ? `${name} 연결을 복사했습니다.` : `Copied ${name} connection.`),
@@ -170,6 +179,6 @@ function McpConnection({ project }: { project: string }) {
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    <App />
+    <AuthGate ko={language === "ko"}>{(email) => <App email={email} />}</AuthGate>
   </React.StrictMode>
 );

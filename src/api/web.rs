@@ -12,7 +12,6 @@ use axum::{
 pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
         .route("/", get(index))
-        .route("/compact", get(compact))
         .route("/projects/{project}", get(index))
         .route("/projects/{project}/", get(index))
         .route("/workspace-assets/{asset}", get(asset))
@@ -36,7 +35,7 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
         )
 }
 
-async fn index() -> Response {
+pub(super) async fn index() -> Response {
     match tokio::fs::read_to_string(ui_root().join("index.html")).await {
         Ok(html) => page(html).into_response(),
         Err(error) => {
@@ -50,7 +49,7 @@ async fn index() -> Response {
     }
 }
 
-async fn compact() -> impl IntoResponse {
+pub(super) async fn compact() -> impl IntoResponse {
     page(include_str!("web/index.html").to_owned())
 }
 

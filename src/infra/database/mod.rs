@@ -58,6 +58,10 @@ impl Database {
         self.projects.read().unwrap().keys().cloned().collect()
     }
 
+    pub(crate) fn control_pool(&self) -> &Pool {
+        &self.control
+    }
+
     pub(crate) fn pool(&self, project: &str) -> Result<Pool, AppError> {
         self.projects
             .read()

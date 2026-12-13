@@ -9,7 +9,7 @@ $envFile = if ($EnvironmentFile) { [IO.Path]::GetFullPath($EnvironmentFile) } el
 if (-not (Test-Path -LiteralPath $envFile)) {
     $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
     try {
-        $settings = foreach ($key in @('DC_PROJECT_KEY', 'DC_RUVENT_TOKEN', 'DC_PG_ADMIN_PASSWORD')) {
+        $settings = foreach ($key in @('DC_PROJECT_KEY', 'DC_RUVENT_TOKEN', 'DC_PG_ADMIN_PASSWORD', 'DC_HTTP_API_KEY')) {
             $bytes = New-Object byte[] 32
             $rng.GetBytes($bytes)
             $key + '=' + ([BitConverter]::ToString($bytes)).Replace('-', '').ToLowerInvariant()

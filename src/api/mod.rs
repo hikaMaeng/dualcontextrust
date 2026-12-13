@@ -1,3 +1,4 @@
+mod auth;
 mod data_admin;
 mod mcp;
 mod project;
@@ -8,11 +9,10 @@ mod web;
 mod workspace;
 
 use crate::domain::{Answer, AppError, Application, Document, Query};
-use crate::infra::database::Database;
+use crate::infra::database::{Database, Failure};
 use axum::{
-    extract::{Path, Request, State},
-    http::{header, HeaderMap, StatusCode},
-    middleware::{self, Next},
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
     Json, Router,
@@ -20,17 +20,15 @@ use axum::{
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-pub use mcp::stdio;
+pub use {auth::account_command, mcp::stdio};
 
-pub fn router(
+pub async fn router(
     app: Arc<dyn Application>,
     default_project: String,
     database: Arc<Database>,
-) -> Router {
+) -> Result<Router, Failure> {
     let public_projects = database.clone();
-    Router::new()
-        .merge(web::routes())
-        .route("/health", get(|| async { Json(json!({"status": "ok"})) }))
+    let machine = Router::new()
         .route(
             "/api/projects",
             get(move || async move {
@@ -47,7 +45,8 @@ pub fn router(
         )
         .route("/api/projects/{project}/mcp", post(mcp_request))
         .route("/projects/{project}/mcp", post(mcp_request))
-        .with_state(app.clone())
+        .with_state(app.clone());
+    let protected = Router::new()
         .merge(project::routes(database.clone()))
         .merge(project_graph::routes(
             database.clone(),
@@ -56,31 +55,9 @@ pub fn router(
         .merge(data_admin::routes(database.clone()))
         .merge(research_admin::routes(database.clone()))
         .merge(run_admin::routes(database.clone(), app.clone()))
-        .merge(workspace::routes(database, app))
-        .layer(middleware::from_fn(local_origin))
-}
-
-async fn local_origin(request: Request, next: Next) -> Response {
-    let headers = request.headers();
-    let host = headers
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|host| host.parse::<axum::http::uri::Authority>().ok());
-    let header_origin = headers.get(header::ORIGIN);
-    let origin = header_origin
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<axum::http::Uri>().ok());
-    let local = host.as_ref().is_some_and(|host| {
-        matches!(host.host(), "localhost" | "127.0.0.1" | "[::1]")
-            || std::env::var("DC_HTTP_HOST")
-                .is_ok_and(|allowed| host.host().eq_ignore_ascii_case(&allowed))
-    });
-    let same_origin = header_origin.is_none()
-        || origin.and_then(|uri| uri.authority().cloned()).as_ref() == host.as_ref();
-    if !local || !same_origin {
-        return (StatusCode::FORBIDDEN, "Invalid request origin").into_response();
-    }
-    next.run(request).await
+        .merge(workspace::routes(database.clone(), app));
+    let public = web::routes().route("/health", get(|| async { Json(json!({"status": "ok"})) }));
+    auth::protect(&database, machine, protected, public).await
 }
 
 async fn put_document(

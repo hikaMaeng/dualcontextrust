@@ -118,6 +118,7 @@ impl Database {
 pub(super) async fn setup(admin: &Client, settings: &Settings) -> Result<(), Failure> {
     let role = ROLE;
     admin.batch_execute(SCHEMA).await?;
+    admin.batch_execute(include_str!("auth.sql")).await?;
     if admin
         .query_opt("SELECT 1 FROM pg_roles WHERE rolname=$1", &[&role])
         .await?
@@ -130,6 +131,7 @@ pub(super) async fn setup(admin: &Client, settings: &Settings) -> Result<(), Fai
         GRANT USAGE ON SCHEMA public TO {role};
         GRANT SELECT,INSERT ON dc_project_registry TO {role};
         GRANT SELECT,INSERT,DELETE ON dc_model_slots TO {role};
+        GRANT SELECT,INSERT,UPDATE,DELETE ON dc_auth_users, dc_auth_sessions TO {role};
         GRANT UPDATE(name,state,migrated,managed,changed_at,error,delete_stage) ON dc_project_registry TO {role};")).await?;
     for project in &settings.projects {
         let name = if project == "dualcontext" {

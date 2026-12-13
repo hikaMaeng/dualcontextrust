@@ -46,6 +46,7 @@ const pathFor = (id = project.value) => `/api/projects/${encodeURIComponent(id)}
 
 async function request(url, options) {
   const response = await fetch(url, options);
+  if (response.status === 401) location.reload();
   if (response.status === 204) return undefined;
   const raw = await response.text();
   let value;
@@ -481,6 +482,19 @@ project.addEventListener("change", () => {
   if (location.hash.startsWith("#runs/")) location.hash = "#runs"; else render();
 });
 window.addEventListener("hashchange", () => render());
+
+$("sign-out").addEventListener("click", async () => {
+  try {
+    await request("/api/auth/logout", { method: "POST" });
+    location.reload();
+  } catch (error) {
+    notify(error.message, true);
+  }
+});
+
+window.addEventListener("focus", () => {
+  void request("/api/auth/session").catch(() => {});
+});
 
 try {
   const projects = await request("/api/projects");

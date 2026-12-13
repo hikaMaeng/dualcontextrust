@@ -20,10 +20,18 @@ async fn main() -> Result<(), Failure> {
         "provision" => return database::provision().await,
         "project-control" => return database::project_control(shutdown()).await,
         "ledger" => return ledger().await,
+        "account" => {
+            let operation = arguments.next().ok_or("Missing account operation")?;
+            let email = arguments.next().ok_or("Missing email address")?;
+            if arguments.next().is_some() {
+                return Err("Use account set-password <email> or account remove <email>".into());
+            }
+            return api::account_command(&operation, &email).await;
+        }
         "serve" | "worker" | "--stdio" | "serve-inline-evaluation" => {}
         _ => {
             return Err(
-                "usage: dualcontextrust [serve|worker|ledger|provision|--stdio [project]]".into(),
+                "usage: dualcontextrust [serve|worker|ledger|provision|account|--stdio [project]]".into(),
             )
         }
     }
@@ -104,7 +112,7 @@ async fn main() -> Result<(), Failure> {
         .await?;
         axum::serve(
             listener,
-            api::router(service, default_project, database.clone()),
+            api::router(service, default_project, database.clone()).await?,
         )
         .with_graceful_shutdown(shutdown())
         .await

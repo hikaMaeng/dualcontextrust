@@ -14,7 +14,7 @@ Set-Location -LiteralPath F:/dev/dualcontextrust -ErrorAction Stop
 Invoke-RestMethod http://127.0.0.1:18083/health
 ```
 
-브라우저에서 `http://127.0.0.1:18083/`을 열고 프로젝트를 고르거나 개설한다. 화면별 지원 기능과 기존 서비스와의 차이는 [화면과 기능 대조](docs/parity-review.md)에 정리했다. 다음 값은 `.env`에서 관리한다.
+계정을 만든 뒤 브라우저에서 `http://127.0.0.1:18083/`을 열어 로그인한다. 화면별 지원 기능은 [화면과 기능 대조](docs/parity-review.md)에 정리했다. 다음 값은 `.env`에서 관리한다.
 
 | 설정 | 용도 |
 | --- | --- |
@@ -23,12 +23,35 @@ Invoke-RestMethod http://127.0.0.1:18083/health
 | `DC_DEFAULT_PROJECT` | 웹의 첫 프로젝트와 인자 없는 stdio 연결 대상 |
 | `DC_SOURCE_DIR` · `DC_SOURCE_PROJECT` | 로컬 폴더와 코드베이스를 읽을 경로와 그 경로를 쓰는 프로젝트 |
 | `DC_HTTP_PORT` | 호스트에 게시할 HTTP 포트. 기본값은 `18083` |
+| `DC_HTTP_HOST` | TLS 프록시에서 사용할 호스트 이름. 프록시는 원래 `Host`를 전달한다 |
+| `DC_HTTP_API_KEY` | HTTP MCP와 프로젝트 목록·문서 등록·증강·호출 취소 API에 쓰는 Bearer 키 |
 
 처음 실행하면 `.env`에 접속 키를 생성한다. 컨테이너 교체 시 기존 PostgreSQL과 Ruvent 볼륨을 다시 연결한다. 복원한 프로젝트에 예상한 DB가 없으면 시작을 중단한다. 운영 인스턴스를 교체할 때는 [백업과 복원 절차](docs/runtime.md#백업과-복원)를 따른다.
 
+### 로그인 계정
+
+Docker 운영자가 계정을 만든다. 계정에는 인스턴스의 모든 프로젝트를 관리할 권한이 있다. 로컬 HTTP는 루프백 주소에서 열고, 다른 기기에서 접속할 때는 TLS 프록시의 HTTPS 주소를 사용한다.
+
+```powershell
+$email = Read-Host '로그인 이메일'
+$secret = Read-Host '새 비밀번호' -AsSecureString
+$previousEncoding = $OutputEncoding
+try {
+    $OutputEncoding = [Text.UTF8Encoding]::new($false)
+    [Net.NetworkCredential]::new('', $secret).Password |
+        docker compose exec -T --user 65532:65532 app dualcontextrust account set-password $email
+    if ($LASTEXITCODE -ne 0) { throw '계정 설정 실패' }
+} finally {
+    $OutputEncoding = $previousEncoding
+    $secret.Dispose()
+}
+```
+
+비밀번호는 UTF-8 기준 12~256바이트다. 화면의 계정 메뉴에서 변경하거나, 위 명령으로 재설정한다. 변경과 재설정은 기존 세션을 모두 만료시킨다. 계정을 지우려면 Docker에서 `dualcontextrust account remove <이메일>`을 실행한다. 프로젝트 자료는 그대로 보관된다.
+
 ## MCP
 
-HTTP 주소는 `http://127.0.0.1:18083/api/projects/<프로젝트>/mcp`다. stdio 연결에는 다음 명령을 등록한다.
+HTTP 주소는 `http://127.0.0.1:18083/api/projects/<프로젝트>/mcp`다. HTTP 클라이언트는 `Authorization: Bearer <DC_HTTP_API_KEY>` 헤더를 보낸다. 기존 `.env`를 쓰는 인스턴스는 새 키를 추가하고 재배포한다. stdio 연결에는 다음 명령을 등록한다.
 
 ```powershell
 docker compose -f F:/dev/dualcontextrust/compose.yml --env-file F:/dev/dualcontextrust/.env exec -T --user 65532:65532 app dualcontextrust --stdio --project dualcontext
@@ -53,5 +76,14 @@ Rust 서비스는 복원본에서 조사원, 프로시저, 그룹, 라우터, �
 
 ```powershell
 cargo test --locked
+# 대상 인스턴스의 DC_HTTP_API_KEY를 환경 변수로 지정한 뒤 실행
 ./scripts/smoke.ps1 -OtherProject reviewtest
 ```
+
+인증 스모크에는 `DC_AUTH_SMOKE_EMAIL`, `DC_AUTH_SMOKE_PASSWORD`, `DC_HTTP_API_KEY`를 전달한다. `--change-password`는 시험용 계정에서 사용한다.
+
+```powershell
+python scripts/auth-smoke.py http://127.0.0.1:18083 --project default
+```
+
+인증이 적용된 인스턴스를 벤치마크할 때는 엔드포인트 이름에 맞춰 `DC_BENCHMARK_<NAME>_EMAIL`과 `DC_BENCHMARK_<NAME>_PASSWORD`를 전달한다.

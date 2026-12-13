@@ -1,5 +1,7 @@
 param(
     [string]$BaseUrl = 'http://127.0.0.1:18083',
+    [string]$EnvironmentFile,
+    [string]$ProjectName,
     [ValidatePattern('^[a-z0-9_]{1,32}$')][string]$Project = 'default',
     [ValidatePattern('^[a-z0-9_]{1,32}$')][string]$OtherProject,
     [switch]$Restart
@@ -10,8 +12,16 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Net.Http
 $workspace = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $compose = @('compose', '--project-directory', $workspace, '-f', (Join-Path $workspace 'compose.yml'))
+if ($EnvironmentFile) { $compose += @('--env-file', (Resolve-Path -LiteralPath $EnvironmentFile).Path) }
+if ($ProjectName) { $compose += @('--project-name', $ProjectName) }
 $origin = $BaseUrl.TrimEnd('/')
-$client = [Net.Http.HttpClient]::new()
+$target = [Uri]$origin
+if ($target.Scheme -ne 'https' -and -not ($target.Scheme -eq 'http' -and $target.IsLoopback)) {
+    throw 'Use HTTPS or loopback HTTP for authenticated smoke tests'
+}
+$handler = [Net.Http.HttpClientHandler]::new()
+$handler.AllowAutoRedirect = $false
+$client = [Net.Http.HttpClient]::new($handler)
 $client.Timeout = [TimeSpan]::FromSeconds(52)
 $api = "$origin/api/projects"
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
@@ -78,7 +88,8 @@ function Invoke-Stdio($Initialize, $Call) {
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = (Get-Command docker -CommandType Application | Select-Object -First 1).Source
     $start.WorkingDirectory = $workspace
-    $start.Arguments = "compose exec -T --user 65532:65532 app /usr/local/bin/dualcontextrust --stdio $Project"
+    $command = $compose + @('exec', '-T', '--user', '65532:65532', 'app', '/usr/local/bin/dualcontextrust', '--stdio', $Project)
+    $start.Arguments = ($command | ForEach-Object { '"' + $_ + '"' }) -join ' '
     $start.UseShellExecute = $false
     $start.RedirectStandardInput = $true
     $start.RedirectStandardOutput = $true
@@ -150,16 +161,16 @@ function Get-RunValue([string]$Sql) {
 
 function Test-Restart($Docs) {
     # Freeze workers until the outbox confirms the request is in the journal.
-    $marker = [Guid]::NewGuid().ToString('N')
-    $request = @{} + $query
-    $request.query = "$($query.query) $marker"
-    $content = New-JsonContent $request
+    $marker = [Guid]::NewGuid().ToString('D')
+    $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Post, "$api/$Project/augment")
+    $request.Headers.Add('X-DualContext-Invocation', $marker)
+    $request.Content = New-JsonContent $query
     $workersPaused = $false
     try {
         Set-WorkerSignal STOP
         $workersPaused = $true
-        $pendingResponse = $client.PostAsync("$api/$Project/augment", $content)
-        $sql = "SELECT r.id FROM dc_entry_outbox o JOIN dc_runs r ON r.id=o.run_id WHERE o.published_at IS NOT NULL AND r.snapshot::text LIKE '%$marker%';"
+        $pendingResponse = $client.SendAsync($request)
+        $sql = "SELECT i.run_id FROM dc_run_invocations i WHERE i.key='$marker' AND EXISTS (SELECT 1 FROM dc_entry_outbox o WHERE o.run_id=i.run_id AND o.published_at IS NOT NULL);"
         $deadline = [DateTime]::UtcNow.AddSeconds(7)
         do {
             $runId = Get-RunValue $sql
@@ -183,12 +194,14 @@ function Test-Restart($Docs) {
         Assert-Answer $answer $Docs 'v3' '64 MiB' '32 MiB'
         Write-Output 'restart ok (the same queued run completed after a full container restart)'
     } finally {
-        $content.Dispose()
+        $request.Dispose()
         if ($workersPaused) { Set-WorkerSignal CONT }
     }
 }
 
 try {
+    if (-not $env:DC_HTTP_API_KEY) { throw 'Set DC_HTTP_API_KEY for this deployment' }
+    $client.DefaultRequestHeaders.Authorization = [Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $env:DC_HTTP_API_KEY)
     Assert-Check ($OtherProject -ne $Project) 'Select a separate project for the isolation check'
     $health = Await-Response ($client.GetAsync("$origin/health"))
     Assert-Check ($health.status -eq 'ok') 'Health check failed'
