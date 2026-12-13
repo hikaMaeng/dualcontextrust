@@ -31,6 +31,8 @@ use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
 use tower::{service_fn, ServiceExt};
 
+const SECURE_SESSION_COOKIE: &str = "__Host-dc_session";
+
 type AuthSession = axum_login::AuthSession<Accounts>;
 type AuthResult = Result<Response, Response>;
 
@@ -207,7 +209,7 @@ pub(super) async fn protect(
             AuthManagerLayerBuilder::new(
                 accounts.clone(),
                 SessionManagerLayer::new(store.clone())
-                    .with_name("__Host-dc_session")
+                    .with_name(SECURE_SESSION_COOKIE)
                     .with_same_site(SameSite::Strict)
                     .with_expiry(Expiry::OnInactivity(CookieDuration::days(30))),
             )
@@ -245,6 +247,9 @@ pub(super) async fn protect(
                         .any(|segment| segment == "api" || segment == "mcp");
                 request.extensions_mut().insert(origin);
                 let mut response = routes.oneshot(request).await?;
+                if origin.secure {
+                    secure_cookie_removal(response.headers_mut());
+                }
                 if private {
                     response
                         .headers_mut()
@@ -258,6 +263,18 @@ pub(super) async fn protect(
 
 fn is_read(method: &Method) -> bool {
     matches!(*method, Method::GET | Method::HEAD)
+}
+
+fn secure_cookie_removal(headers: &mut HeaderMap) {
+    // tower-sessions removes the request cookie with its path, but without its Secure flag.
+    // Browsers require Secure even when deleting a cookie with the __Host- prefix.
+    if let Some(cookie) = headers.get_mut(header::SET_COOKIE) {
+        if cookie.as_bytes().starts_with(b"__Host-dc_session=;") {
+            *cookie = header::HeaderValue::from_static(
+                "__Host-dc_session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict",
+            );
+        }
+    }
 }
 
 async fn check_origin(
