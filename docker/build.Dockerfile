@@ -10,7 +10,8 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./dualcontextrust/
 COPY src ./dualcontextrust/src
 WORKDIR /src/dualcontextrust
-RUN sed -n 's|^source = "git+https://github\.com/hikaMaeng/ruvent\.git?tag=[^#"]*#\([0-9a-f]\{40\}\)"$|\1|p' Cargo.lock \
+RUN tr -d '\r' < Cargo.lock \
+    | sed -n 's|^source = "git+https://github\.com/hikaMaeng/ruvent\.git?tag=[^#"]*#\([0-9a-f]\{40\}\)"$|\1|p' \
     | sort -u > /ruvent-revision \
     && test "$(wc -l < /ruvent-revision)" -eq 1
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
