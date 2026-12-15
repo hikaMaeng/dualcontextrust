@@ -28,6 +28,7 @@ struct StateData {
 
 pub(super) fn routes(database: Arc<Database>, template: fn(&str) -> Plan) -> Router {
     Router::new()
+        .route("/api/projects/{project}/graph/prompts", get(prompts))
         .route("/api/projects/{project}/graph", get(pointer))
         .route(
             "/api/projects/{project}/graph/revisions",
@@ -76,6 +77,20 @@ struct Page {
 struct Publication {
     pointer: GraphPointer,
     graph: PublishedGraph,
+}
+
+async fn prompts(
+    State(state): State<StateData>,
+    Path(project): Path<String>,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    use crate::domain::workspace::{evidence, ANSWER_PROMPT};
+    let settings = state.db.settings(&project).await?;
+    Ok(Json(serde_json::json!({
+        "planPrompt": evidence::PLAN_PROMPT,
+        "selectPrompt": evidence::SELECT_PROMPT,
+        "answerPrompt": ANSWER_PROMPT,
+        "evaluatePrompt":settings.config.plan.prompts.evaluate,
+    })))
 }
 
 async fn pointer(

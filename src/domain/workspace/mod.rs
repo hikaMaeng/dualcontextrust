@@ -1,15 +1,15 @@
-mod budget;
 pub mod artifacts;
+mod budget;
 pub(crate) mod evidence;
 mod model;
 pub(crate) mod parallel;
-pub(crate) mod workflow;
 mod planner;
 pub mod research_preview;
 mod routing;
 pub(crate) mod telemetry;
 #[cfg(test)]
 mod tests;
+pub(crate) mod workflow;
 mod writer;
 
 use super::{Answer, AppError, Citation, Coverage, Effort, Query};
@@ -19,8 +19,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
-pub use model::Models;
 pub use model::EmbeddingRef;
+pub use model::Models;
+pub(crate) use model::ANSWER_PROMPT;
 
 #[derive(Clone, Debug)]
 pub struct SearchEmbedding {
@@ -56,10 +57,7 @@ pub(crate) fn document_materials(query: &str, documents: &[super::Document]) -> 
         .collect()
 }
 
-pub(crate) fn cited_document_materials(
-    query: &str,
-    documents: &[super::Document],
-) -> Vec<Material> {
+pub fn cited_document_materials(query: &str, documents: &[super::Document]) -> Vec<Material> {
     super::context::source_candidates(query, documents)
         .into_iter()
         .map(|(citation, score)| Material {
@@ -415,6 +413,8 @@ pub struct Endpoint {
     pub model: String,
     pub context_tokens: usize,
     pub has_api_key: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -588,8 +588,11 @@ impl RunRequest {
     }
 
     pub(crate) fn mode(&self, config: &Config) -> Mode {
+        if let Some(mode) = self.mode {
+            return mode;
+        }
         if self.source == RunSource::Web {
-            return self.mode.unwrap_or(config.plan.mode);
+            return config.plan.mode;
         }
         match self.query.effort {
             Effort::Light => Mode::Classic,
@@ -661,6 +664,95 @@ pub struct Job {
         skip_serializing_if = "Option::is_none"
     )]
     pub original_query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<ContextPath>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ContextPath {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    pub writer: PathWriter,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub writer_prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decompose: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub procedure: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refined: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gap_check: Option<GapCheck>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer_prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub select_prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evaluate_prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningEffort {
+    None,
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PathWriter {
+    Verified,
+    Active,
+    Request,
+    Citations,
+}
+
+impl Job {
+    pub(crate) fn decompose(&self) -> bool {
+        self.path
+            .as_ref()
+            .and_then(|p| p.decompose)
+            .unwrap_or_else(|| match self.request.mode(&self.settings.config) {
+                Mode::Classic => false,
+                Mode::Decompose => true,
+                Mode::Reevaluate => self.verified_prompt().is_none(),
+            })
+    }
+
+    pub(crate) fn procedure_policy(&self) -> Option<bool> {
+        self.path.as_ref().and_then(|p| p.procedure)
+    }
+
+    pub(crate) fn verified_prompt(&self) -> Option<&str> {
+        self.path
+            .as_ref()
+            .filter(|p| p.writer == PathWriter::Verified)
+            .and_then(|p| p.writer_prompt.as_deref())
+    }
+
+    pub(crate) fn selected_writer(&self) -> Option<i32> {
+        let active = || {
+            self.settings
+                .config
+                .writers
+                .iter()
+                .find(|w| w.active)
+                .map(|w| w.id)
+        };
+        match self.path.as_ref().map(|p| p.writer) {
+            Some(PathWriter::Citations | PathWriter::Verified) => None,
+            Some(PathWriter::Request) | None => self.request.writer_id,
+            Some(PathWriter::Active) => active(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -690,6 +782,8 @@ pub struct Pair {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct WriterTrace {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verification: Vec<serde_json::Value>,
     pub name: String,
     pub mode: WriterMode,
     pub calls: usize,
@@ -737,7 +831,9 @@ pub trait Store: Send + Sync {
     async fn settings(&self, project: &str) -> Result<Settings, AppError>;
     async fn keys(&self, project: &str, ai: &Ai) -> Result<(String, String), AppError>;
     fn run_artifacts(
-        &self, _project: &str, _run: &str,
+        &self,
+        _project: &str,
+        _run: &str,
     ) -> Result<Option<std::sync::Arc<dyn artifacts::RunArtifacts>>, AppError> {
         Ok(None)
     }
@@ -800,15 +896,25 @@ pub trait Store: Send + Sync {
         _query: Option<&str>,
         _models: &Models,
     ) -> Result<Vec<Material>, AppError> {
-        Err(AppError::Internal("This store cannot use a vector-only search".into()))
+        Err(AppError::Internal(
+            "This store cannot use a vector-only search".into(),
+        ))
     }
     async fn collect_in_graph(
-        &self, project: &str, researcher: &Researcher, query: &str, models: &Models,
+        &self,
+        project: &str,
+        researcher: &Researcher,
+        query: &str,
+        models: &Models,
     ) -> Result<Collected, AppError> {
-        self.collect_cited(project, researcher, query, models).await.map(Collected::Materials)
+        self.collect_cited(project, researcher, query, models)
+            .await
+            .map(Collected::Materials)
     }
     async fn search_embedding(
-        &self, _project: &str, _researcher: &Researcher,
+        &self,
+        _project: &str,
+        _researcher: &Researcher,
     ) -> Result<Option<SearchEmbedding>, AppError> {
         Ok(None)
     }
@@ -974,7 +1080,9 @@ async fn collect_with(
     });
     let work = stream::iter(selected)
         .map(|(researcher, selected)| async move {
-            let (materials, error) = collect_materials(store, project, models, query, &researcher, &selected, cited).await;
+            let (materials, error) =
+                collect_materials(store, project, models, query, &researcher, &selected, cited)
+                    .await;
             let mut routing = Vec::new();
             let procedures = if materials.is_empty() {
                 vec![]
@@ -1025,9 +1133,10 @@ async fn collect_materials(
         match found {
             Ok(found) => {
                 for material in found {
-                    if !materials.iter().any(|old: &Material| {
-                        same_material(old, &material)
-                    }) {
+                    if !materials
+                        .iter()
+                        .any(|old: &Material| same_material(old, &material))
+                    {
                         materials.push(material);
                     }
                 }
@@ -1042,9 +1151,15 @@ async fn collect_materials(
 
 fn same_material(left: &Material, right: &Material) -> bool {
     match (&left.citation, &right.citation) {
-        (Some(left), Some(right)) => left.document_id == right.document_id
-            && left.revision == right.revision && left.start_byte == right.start_byte && left.end_byte == right.end_byte,
-        (None, None) => left.title == right.title && left.text == right.text && left.origin == right.origin,
+        (Some(left), Some(right)) => {
+            left.document_id == right.document_id
+                && left.revision == right.revision
+                && left.start_byte == right.start_byte
+                && left.end_byte == right.end_byte
+        }
+        (None, None) => {
+            left.title == right.title && left.text == right.text && left.origin == right.origin
+        }
         _ => false,
     }
 }

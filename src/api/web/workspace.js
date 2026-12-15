@@ -339,7 +339,7 @@ function tryRun() {
   query.input.required = true;
   query.input.placeholder = "예: 상법에서 회사 합병의 포괄승계는 무슨 뜻인가?";
   const trial = form("시험 실행", { query, mode: field("실행 모드", cfg.plan.mode, { choices: opts(modes) }),
-    writerId: field("라이터", "", { choices: [["", "프로젝트 기본 라이터"], ...groupChoices(cfg.writers)], numeric: true }),
+    writerId: field("라이터", "", { choices: [["", "지정 안 함 (그래프 정책 따름)"], ...groupChoices(cfg.writers)], numeric: true }),
     size: field("컨텍스트 길이", "", { choices: opts({ "": "전체", small: "짧게", medium: "보통", large: "길게" }) }),
   }, async ({ size, ...input }) => {
     const current = generation;

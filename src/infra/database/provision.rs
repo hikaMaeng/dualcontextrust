@@ -210,12 +210,17 @@ async fn provision_project(
         } else {
             Config::default()
         })?;
-        database
+        let tx = database.transaction().await?;
+        let inserted = tx
             .execute(
                 "INSERT INTO dc_workspace (id, config) VALUES (1,$1) ON CONFLICT DO NOTHING",
                 &[&config],
             )
             .await?;
+        if managed && inserted == 1 {
+            super::project_graph::seed_verified_writer(&tx, project).await?;
+        }
+        tx.commit().await?;
     }
     // Fail bootstrap if the configured secret and existing login disagree.
     let (_role, connection) = settings
@@ -260,7 +265,7 @@ async fn drop_project(admin: &Client, project: &str, migrated: bool) -> Result<(
 }
 
 fn new_config() -> Config {
-    Config {
+    let mut config = Config {
         routers: vec![Router {
             id: 1,
             name: "전역 라우터".into(),
@@ -282,5 +287,8 @@ fn new_config() -> Config {
             active: true,
         }],
         ..Config::default()
-    }
+    };
+    config.plan.reevaluate.max_rounds = 1;
+    config.plan.reevaluate.max_new_items = 2;
+    config
 }

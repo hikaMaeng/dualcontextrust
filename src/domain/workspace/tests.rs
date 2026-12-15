@@ -63,6 +63,87 @@ fn fixture() -> Fixture {
     }
 }
 
+#[tokio::test]
+async fn cited_writer_requires_explicit_request_or_graph_opt_in() {
+    let mut job = Job {
+        request: RunRequest::api(Query {
+            query: "find".into(),
+            effort: Effort::Light,
+            size: None,
+        }),
+        settings: fixture().settings("test").await.unwrap(),
+        path: None,
+        original_query: None,
+    };
+    job.request.source = RunSource::Mcp;
+    assert_eq!(job.selected_writer(), None);
+    for (mode, decompose, expected) in [
+        (Mode::Classic, None, false),
+        (Mode::Reevaluate, Some(false), false),
+        (Mode::Reevaluate, None, true),
+        (Mode::Classic, Some(true), true),
+    ] {
+        job.request.mode = Some(mode);
+        job.path = Some(
+            serde_json::from_value(json!({
+                "name":"choice", "writer":"request", "decompose":decompose
+            }))
+            .unwrap(),
+        );
+        assert_eq!(job.decompose(), expected);
+    }
+    job.path = None;
+    job.request.writer_id = Some(2);
+    assert_eq!(job.selected_writer(), Some(2));
+    for (policy, expected) in [
+        ("citations", None),
+        ("request", Some(2)),
+        ("active", Some(1)),
+    ] {
+        job.path = Some(serde_json::from_value(json!({"name":"variant","writer":policy})).unwrap());
+        assert_eq!(job.selected_writer(), expected);
+    }
+}
+
+#[tokio::test]
+async fn verified_paths_keep_existing_decomposition_and_separate_evaluation() {
+    let mut job = Job {
+        request: RunRequest::api(Query {
+            query: "limit".into(),
+            effort: Effort::High,
+            size: None,
+        }),
+        settings: fixture().settings("test").await.unwrap(),
+        path: Some(
+            serde_json::from_value(json!({
+                "name":"verified","writer":"verified","refined":true,
+                "writerPrompt":"{{query}} {{pairs}}","procedure":false
+            }))
+            .unwrap(),
+        ),
+        original_query: None,
+    };
+    let original = serde_json::to_value(&job.settings.config.writers).unwrap();
+    assert_eq!(job.selected_writer(), None);
+    assert_eq!(job.verified_prompt(), Some("{{query}} {{pairs}}"));
+    assert_eq!(job.procedure_policy(), Some(false));
+    for (mode, expected) in [
+        (Mode::Classic, false),
+        (Mode::Reevaluate, false),
+        (Mode::Decompose, true),
+    ] {
+        job.request.mode = Some(mode);
+        assert_eq!(job.decompose(), expected);
+    }
+    job.request.mode = Some(Mode::Reevaluate);
+    job.path.as_mut().unwrap().decompose = Some(true);
+    assert!(job.decompose());
+    assert_eq!(
+        original,
+        serde_json::to_value(&job.settings.config.writers).unwrap()
+    );
+}
+
 async fn execute(store: &Fixture, effort: Effort) -> RunResult {
     let request = RunRequest {
         query: Query {
@@ -78,6 +159,7 @@ async fn execute(store: &Fixture, effort: Effort) -> RunResult {
     let job = Job {
         request,
         settings: store.settings("test").await.unwrap(),
+        path: None,
         original_query: None,
     };
     let routed = route(store, "test", "", job).await.unwrap();

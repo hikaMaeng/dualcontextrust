@@ -1,4 +1,5 @@
 mod presentation;
+mod reinforcement;
 mod research;
 
 use super::{
@@ -180,7 +181,6 @@ struct WriteJob {
     written: Written,
     round: RoundPlan,
     approved: Artifact<Vec<CitedItemResult>>,
-    writer_context: Option<String>,
     after: Option<Value>,
 }
 
@@ -198,6 +198,10 @@ struct RoundPlan {
     round: usize,
     pending: Vec<String>,
     previous: Option<Artifact<Vec<CitedItemResult>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review: Option<reinforcement::Review>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    prior_parents: BTreeMap<String, CitedItemResult>,
     history: Vec<Value>,
 }
 
@@ -219,8 +223,26 @@ struct Evaluation {
 #[derive(Serialize, Deserialize)]
 struct Missing {
     name: String,
+    #[serde(default, rename = "targetId", skip_serializing_if = "Option::is_none")]
+    target_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    anchor: Option<String>,
     #[serde(default)]
     description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "optional_needs",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    needs: Vec<String>,
+}
+
+fn optional_needs<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<String>, D::Error> {
+    Ok(Option::<Vec<String>>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -535,8 +557,21 @@ pub(crate) async fn body(
             {
                 results.push(decode(&message.value)?);
             }
-            let written =
-                evidence::complete_now(round.plan.clone(), results.clone()).map_err(app_error)?;
+            let (written, retained) = if let Some(review) = round.review.take() {
+                let prior = review
+                    .before
+                    .load(artifacts.as_ref())
+                    .await
+                    .map_err(app_error)?;
+                reinforcement::compare(&mut round, &mut results, prior, &review.targets)
+                    .map_err(app_error)?
+            } else {
+                (
+                    evidence::complete_now(round.plan.clone(), results.clone())
+                        .map_err(app_error)?,
+                    None,
+                )
+            };
             let approved = Artifact::save(artifacts.as_ref(), "approved", results)
                 .await
                 .map_err(app_error)?;
@@ -544,9 +579,11 @@ pub(crate) async fn body(
                 written,
                 round,
                 approved,
-                writer_context: None,
-                after: None,
+                after: retained,
             };
+            if output.after.is_some() {
+                return presentation::retain_context(store, activation, output).await;
+            }
             presentation::ready_context(store, activation, "context-assembled", output).await
         }
         WRITE => {
@@ -638,6 +675,8 @@ fn initial_round(group: &str, value: &Value) -> Result<Output> {
             round: 0,
             pending,
             previous: None,
+            review: None,
+            prior_parents: BTreeMap::new(),
             history: vec![],
         },
     )
@@ -701,7 +740,7 @@ fn context_ready_output(group: &str, value: &Value) -> Result<Output> {
     }
 }
 
-fn fan_out_round(request_group: &str, round: RoundPlan) -> Result<Output> {
+fn fan_out_round(request_group: &str, mut round: RoundPlan) -> Result<Output> {
     let group = format!("{request_group}/r{}", round.round);
     let prepared = encode(parallel::Prepared {
         plan: round.plan.clone(),
@@ -716,11 +755,39 @@ fn fan_out_round(request_group: &str, round: RoundPlan) -> Result<Output> {
                 .as_str()
                 .is_some_and(|id| round.pending.iter().any(|item| item == id))
     });
+    let mut parents = Vec::new();
     for message in &mut deliveries {
-        let task: Task = decode(&message.value)?;
+        let mut task: Task = decode(&message.value)?;
+        let verification = reinforcement::verification(&round, &task.item.id);
+        if let Some(query) = &verification {
+            message.value["verificationQuery"] = json!(query);
+        }
+        // A predecessor from a completed round will not fire again. Send only
+        // its approved findings to the ordinary dependency input of this task.
+        for id in task
+            .item
+            .needs
+            .iter()
+            .filter(|id| !round.pending.contains(id))
+        {
+            let parent = round
+                .prior_parents
+                .get(id)
+                .filter(|parent| parent.id == *id)
+                .ok_or_else(|| Error::Invalid("Missing prior-round dependency".into()))?;
+            parents.push(delivery(
+                START,
+                parallel::PARENT,
+                message.group.clone(),
+                encode(parent)?,
+            ));
+        }
         if task.item.needs.is_empty() {
             let (query, carry) = evidence::search_input(&round.plan.job, &task.item, &[])
                 .map_err(|reason| Error::Invalid(reason.into()))?;
+            if let Some(verification) = verification {
+                task.item.query = verification;
+            }
             *message = delivery(
                 ROUTE,
                 WORK,
@@ -735,6 +802,8 @@ fn fan_out_round(request_group: &str, round: RoundPlan) -> Result<Output> {
             );
         }
     }
+    round.prior_parents.clear();
+    deliveries.extend(parents);
     deliveries.push(delivery(
         parallel::JOIN,
         parallel::PLAN,
@@ -759,12 +828,26 @@ pub(crate) fn deadline(
         }
     }
     let Some(round) = latest else { return Ok(None) };
-    let approved = run
+    let mut approved = run
         .deliveries_to(parallel::JOIN, parallel::ITEM_RESULT)
         .cloned()
-        .collect();
+        .collect::<Vec<_>>();
+    reinforcement::guard_deadline(&round, &mut approved);
     let prepared = json!({ "plan": round.plan, "lookup_job": round.lookup_job });
-    parallel::deadline(prepared, approved).map(Some)
+    let mut result = parallel::deadline(prepared, approved)?;
+    if let Some(trace) = &mut result.plan {
+        let job = &round.plan.job;
+        trace["path"] = presentation::path_trace(job, &run.plan().revision);
+        trace["presentation"] = json!({
+            "status": "deadline", "round": round.round,
+            "evidenceBytes": result.answer.context.len(), "addedBytes": 0
+        });
+        if job.request.mode(&job.settings.config) == Mode::Reevaluate {
+            trace["rounds"] = json!(round.history);
+            trace["evaluation"] = json!({"stop":"deadline", "coverage":result.answer.coverage});
+        }
+    }
+    Ok(Some(result))
 }
 
 fn route_output(group: &str, value: &Value) -> Result<Output> {

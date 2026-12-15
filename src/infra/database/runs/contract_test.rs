@@ -257,6 +257,7 @@ async fn workflow_contract_with_postgres() {
             query: "Meridian v2 upload limit".into(), effort: crate::domain::Effort::Light, size: None,
         }),
         settings,
+        path: None,
         original_query: None,
     };
     let result = graph.run(

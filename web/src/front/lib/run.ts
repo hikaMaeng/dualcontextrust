@@ -57,6 +57,30 @@ export type RunDetail = {
 
 const pollMs = 3000;
 
+// 인용 그래프에는 항목별 본문과 단계 번호가 없을 수 있다. 본문은 실제 기록에 있는 것만 표시한다.
+export function normalizeRun(detail: RunDetail): RunDetail {
+  const plan = detail.plan;
+  if (!plan?.items?.length) return detail;
+  const rounds = new Map<string, number>();
+  for (const round of plan.rounds ?? []) {
+    for (const id of round.addedItemIds ?? []) rounds.set(id, round.round + 1);
+  }
+  const levels = new Map<string, number>();
+  const record = (id: string, level: number) => {
+    if (levels.has(id)) return;
+    levels.set(id, level);
+    const item = plan.items.find((entry) => entry.id === id);
+    for (const dependency of item?.needs ?? []) record(dependency, level + 1);
+  };
+  for (const item of plan.items) if (item.top) record(item.id, 1);
+  const items = plan.items.map((item) => ({
+    ...item, level: item.level ?? levels.get(item.id) ?? 1,
+    round: item.round ?? rounds.get(item.id) ?? 0, context: item.context ?? "",
+    description: item.description ?? "", needs: item.needs ?? [],
+  }));
+  return { ...detail, plan: { ...plan, items } };
+}
+
 /**
  * 시험 실행 하나를 따라간다. 서버가 보내는 SSE(/runs/:id/events)로 상태 변화를 즉시 받고,
  * 연결이 끊기거나 브라우저가 지원하지 않으면 같은 정보를 폴링(/runs/:id)으로 받는다.
@@ -81,7 +105,7 @@ export function useRun(id: number | null): RunDetail | null {
       api<RunDetail>(`/runs/${id}`)
         .then((detail) => {
           if (closed) return;
-          setRun(detail);
+          setRun(normalizeRun(detail));
           if (detail.status === "running") timer = window.setTimeout(poll, pollMs);
         })
         .catch(() => {
@@ -95,7 +119,7 @@ export function useRun(id: number | null): RunDetail | null {
       source = new EventSource(adminPath(`/runs/${id}/events`));
       source.onmessage = (event) => {
         const detail = JSON.parse(event.data) as RunDetail;
-        setRun(detail);
+        setRun(normalizeRun(detail));
         // 끝난 실행의 스트림은 서버가 닫는데, 그대로 두면 브라우저가 자동 재연결하므로 먼저 닫는다.
         if (detail.status !== "running") source?.close();
       };

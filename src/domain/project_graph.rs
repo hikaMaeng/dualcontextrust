@@ -50,6 +50,8 @@ pub struct PolicyNode {
     deny_unknown_fields
 )]
 pub enum Action {
+    #[serde(rename = "context-path.v1")]
+    ContextPath(workspace::ContextPath),
     #[serde(rename = "allow.v1")]
     Allow,
     #[serde(rename = "normalize-query.v1")]
@@ -383,6 +385,7 @@ fn validate_policy(graph: &PolicyGraph, phase: Phase) -> Result<(), AppError> {
     let mut reachable = BTreeSet::new();
     let mut open = vec![graph.entry.clone()];
     let mut can_resume = false;
+    let mut has_path = false;
     while let Some(id) = open.pop() {
         if !reachable.insert(id.clone()) {
             continue;
@@ -398,6 +401,37 @@ fn validate_policy(graph: &PolicyGraph, phase: Phase) -> Result<(), AppError> {
             return Err(invalid("Invalid project policy node ID"));
         }
         match &node.body {
+            Action::ContextPath(path) => {
+                if has_path {
+                    return Err(invalid("Only one context path is allowed per project graph"));
+                }
+                has_path = true;
+                if phase != Phase::Request || path.name.trim().is_empty() || path.name.chars().count() > 96 {
+                    return Err(invalid("A named context path is only valid at request time"));
+                }
+                if path.writer == workspace::PathWriter::Verified {
+                    if path.refined != Some(true) || path.writer_prompt.is_none() {
+                        return Err(invalid("Verified writer requires refined checks and a writer prompt"));
+                    }
+                    if (path.mode == Some(workspace::Mode::Reevaluate) && path.evaluate_prompt.is_none())
+                        || path.evaluate_prompt.as_ref().is_some_and(|s| !s.contains("{{items}}")) {
+                        return Err(invalid("Verified evaluation requires an item-aware prompt"));
+                    }
+                } else if path.writer_prompt.is_some() {
+                    return Err(invalid("A writer prompt is only valid with the verified writer"));
+                }
+                for (template, required) in [
+                    (&path.writer_prompt, &["{{query}}", "{{pairs}}"][..]),
+                    (&path.answer_prompt, &["{{query}}", "{{context}}"][..]),
+                    (&path.plan_prompt, &["{{schema}}", "{{query}}"][..]),
+                    (&path.select_prompt, &["{{schema}}", "{{input}}"][..]),
+                    (&path.evaluate_prompt, &["{{query}}", "{{context}}", "{{answer}}"][..]),
+                ] {
+                    if template.as_ref().is_some_and(|s| s.len() > 32768 || required.iter().any(|k| !s.contains(k))) {
+                        return Err(invalid("Path prompt is too long or missing required placeholders"));
+                    }
+                }
+            }
             Action::NormalizeQuery | Action::RewriteQuery { .. } if phase != Phase::Request => {
                 return Err(invalid(
                     "Query rewriting is only valid before request routing",
@@ -720,6 +754,24 @@ fn one_input<'a>(inputs: &'a [Message], kind: &str) -> ruvent_graph::Result<&'a 
 fn evaluate(policy: &Policy, packet: &mut Packet) -> bool {
     match &policy.action {
         Action::Allow => true,
+        Action::ContextPath(path) => {
+            let Continuation::Deliver(items) = &mut packet.continuation else { return false };
+            let [item] = items.as_mut_slice() else { return false };
+            let Ok(mut job) = decode::<workspace::Job>(&item.value) else { return false };
+            if job.path.is_some() { return false; }
+            if let Some(mode) = path.mode { job.request.mode = Some(mode); }
+            if let Some(gap) = path.gap_check { job.settings.config.plan.gap_check = gap; }
+            if let Some(prompt) = &path.evaluate_prompt {
+                job.settings.config.plan.prompts.evaluate.clone_from(prompt);
+            }
+            if let Some(effort) = path.reasoning_effort {
+                job.settings.config.ai.chat.reasoning_effort = Some(effort);
+            }
+            job.path = Some(path.clone());
+            let Ok(value) = encode(job) else { return false };
+            item.value = value;
+            true
+        }
         Action::NormalizeQuery => rewrite(&mut packet.continuation, &[], true),
         Action::RewriteQuery {
             replacements,
@@ -1055,6 +1107,20 @@ mod tests {
             .into(),
             max_activations: 40,
         }
+    }
+
+    #[test]
+    fn rejects_duplicate_paths_before_publication() {
+        let mut definition = policies();
+        let graph = definition.request.as_mut().unwrap();
+        for node in graph.nodes.values_mut() {
+            node.body = serde_json::from_value(json!({
+                "implementation": "context-path.v1", "name": "pilot", "writer": "active"
+            })).unwrap();
+        }
+        assert!(validate_policy(graph, Phase::Request).is_err());
+        graph.nodes.get_mut("guard").unwrap().body = Action::Allow;
+        assert!(validate_policy(graph, Phase::Request).is_ok());
     }
 
     fn policies() -> GraphDefinition {
@@ -1409,6 +1475,7 @@ mod tests {
                 revision: 1,
                 config,
             },
+            path: None,
             original_query: None,
         });
         let mut definition = policies();

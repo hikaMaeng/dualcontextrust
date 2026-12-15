@@ -129,6 +129,49 @@ impl Database {
     }
 }
 
+fn verified_graph(project: &str) -> Result<PublishedGraph, AppError> {
+    let prompts: Value = serde_json::from_str(include_str!("../../domain/workspace/verified-prompts.json"))
+        .map_err(source_error)?;
+    let definition = serde_json::from_value(serde_json::json!({
+        "request":{"entry":"writer","maxSteps":1,"nodes":{"writer":{
+            "body":{"implementation":"context-path.v1", "name":"출처 대조와 계산 검산",
+                "writer":"verified", "refined":true, "procedure":false,
+                "writerPrompt":prompts["writer"], "evaluatePrompt":prompts["evaluate"]},
+            "onPass":{"kind":"resume"}, "onFail":{"kind":"reject"}
+        }}}
+    })).map_err(source_error)?;
+    PublishedGraph::compile(definition, graph::workspace_plan(project))
+}
+
+#[test]
+fn managed_seed_is_a_regular_editable_verified_path() {
+    let graph = verified_graph("test").unwrap();
+    graph.verify("test").unwrap();
+    let saved = serde_json::to_value(&graph.definition).unwrap();
+    let path = &saved["request"]["nodes"]["writer"]["body"];
+    assert_eq!(path["writer"], "verified");
+    assert_eq!(path["procedure"], false);
+    assert!(path.get("mode").is_none());
+    assert!(path.get("decompose").is_none());
+    assert!(path["writerPrompt"].as_str().unwrap().contains("{{pairs}}"));
+    assert!(path["evaluatePrompt"].as_str().unwrap().contains("{{items}}"));
+}
+
+// Only called in the transaction which inserted a new managed workspace.
+// A disabled graph is a deliberate choice and must stay disabled on restart.
+pub(super) async fn seed_verified_writer(tx: &Transaction<'_>, project: &str) -> Result<(), AppError> {
+    let pointer = tx.query_one(
+        "SELECT generation, active_revision FROM dc_graph_pointer WHERE id = 1 FOR UPDATE", &[],
+    ).await.map_err(source_error)?;
+    let current = read_pointer(&pointer);
+    if current.generation == 0 && current.active_revision.is_none() {
+        let graph = verified_graph(project)?;
+        store_revision(tx, project, &graph).await?;
+        move_pointer(tx, current, Some(&graph.revision)).await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn upgrade_active_policy(db: &mut Client, project: &str) -> Result<(), AppError> {
     let tx = db.transaction().await.map_err(source_error)?;
     let pointer = tx.query_one(

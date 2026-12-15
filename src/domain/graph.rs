@@ -92,7 +92,7 @@ pub(super) fn plan(project: &str, judge_profile: Option<&str>) -> Plan {
 pub(crate) const CITED_PLAN_BODY: &str = parallel::PLAN_BODY;
 pub(crate) const CONFIGURED_PLAN_BODY: &str = parallel::CONFIGURED_PLAN_BODY;
 
-pub(crate) fn workspace_plan(project: &str) -> Plan {
+pub fn workspace_plan(project: &str) -> Plan {
     let mut nodes = workflow::nodes();
     nodes.insert("route".into(), node(
         "context-cite-route.v1", &["context.request"], workflow::REQUEST_OUTPUT, &["cite-plan", "answer-baseline", "answer-release"],

@@ -2,7 +2,11 @@ import { adminPath } from "./project-path";
 
 /** 관리자 API 호출. 실패하면 서버가 돌려준 본문과 함께 던진다. */
 export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
-  const response = await fetch(adminPath(path), {
+  return request<T>(adminPath(path), init);
+}
+
+export async function request<T>(url: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+  const response = await fetch(url, {
     method: init.method ?? "GET",
     headers: { "content-type": "application/json" },
     body: init.body === undefined ? undefined : JSON.stringify(init.body)

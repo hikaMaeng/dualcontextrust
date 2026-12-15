@@ -38,7 +38,7 @@ export type ContextPlanConfig = {
   maxLevels: number;
   /** 한 번의 분석에서 아이템 하나가 낼 수 있는 사전 아이템 수 상한. 1~8. */
   maxNeedsPerItem: number;
-  /** 최초 계획의 아이템 수 상한(넘으면 더 만들지 않는다). 재평가 보강은 라운드마다 별도 예산 maxNewItems*(1+maxNeedsPerItem)를 쓴다. 1~40. */
+  /** 최초 계획과 보강을 합친 아이템 상한. 1~40. */
   maxItems: number;
   /** 사전 컨텍스트 하나를 의존하는 아이템에 건넬 때 반영하는 최대 글자 수(넘으면 앞부분만). 깊은 의존성이 컨텍스트를 부풀리는 것을 막는다. 500~20000. */
   maxProvidedChars: number;
@@ -112,6 +112,16 @@ export type PlanEvaluation = {
 /** 재평가 라운드 하나의 기록. round 0 은 처음 컨텍스트로 만든 답변이다. */
 export type PlanRound = {
   round: number;
+  skippedItems?: { index: number; reason: string }[];
+  reinforcement?: {
+    status?: string;
+    targets: { itemId: string; targetId: string; anchor: string }[];
+    acceptedItemIds: string[];
+    rejectedItems: { id: string; reason: string }[];
+    restoredTargetIds?: string[];
+    beforeCitations?: number;
+    afterCitations?: number;
+  };
   /** 이 라운드에서 답변을 만들 때 쓴 컨텍스트 길이(문자). */
   contextChars: number;
   answer: { text: string | null; error: string | null; ms: number };
@@ -192,7 +202,28 @@ export type PlanStep =
   | (PlanStepBase & { kind: "evaluate"; score: number; pass: boolean; missing: number; error?: string });
 
 /** 계획 실행 결과(실행 로그 plan 열에 저장한다). 진행 중에는 그 시점까지의 부분 결과가 저장되고 stop 은 null 이다. */
+type EvidenceGroup = { supported: string[]; omitted: { id: string; reason: string }[] };
 export type PlanTrace = {
+  path?: {
+    name: string; mode: ContextMode; gapCheck: GapCheck;
+    reasoningEffort?: "none" | "low" | "medium" | "high" | null;
+    decompose?: boolean | null;
+    procedure?: boolean | null;
+    refined?: boolean | null;
+    writer: "project" | "verified" | "active" | "request" | "citations"; writerId?: number | null; revision?: string | null; settingsRevision?: number;
+  };
+  evidence?: EvidenceGroup & {
+    requiredIds: string[];
+    supplementary?: EvidenceGroup & { requestedIds: string[] };
+  };
+  presentation?: {
+    status: string; round: number; evidenceBytes?: number; addedBytes?: number;
+    verification?: {
+      status: string; reason?: string; expression?: string; result?: string;
+      sources?: number[]; operandSources?: Record<string, number[]>;
+    }[];
+  };
+  evaluation?: { stop: string; coverage: string };
   mode: Exclude<ContextMode, "classic">;
   /** 실행에 쓴 설정(프롬프트 제외 — 스냅샷에는 별도로 남는다). */
   limits: Pick<ContextPlanConfig, "maxLevels" | "maxNeedsPerItem" | "maxItems" | "maxProvidedChars" | "dedupe" | "reevaluate" | "gapCheck">;

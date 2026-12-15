@@ -167,7 +167,7 @@ export function buildRunGraph(run: GraphInput): RunGraph {
         ...(fromPlan && record.round === lastRound ? { final: true } : {})
       });
       const evaluateStep = steps.find((step): step is Step<"evaluate"> => step.kind === "evaluate" && step.round === record.round);
-      if (text !== null) {
+      if (text !== null || record.evaluation || record.evaluationError) {
         const evaluation = record.evaluation;
         add({
           id: runNodeKey.evaluate(record.round),

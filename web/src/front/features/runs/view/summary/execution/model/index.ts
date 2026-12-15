@@ -24,13 +24,13 @@ const pick = <T extends Record<string, number | undefined>>(source: Record<strin
 
 /**
  * 실행 상세의 settings(unknown)와 plan 기록의 모드에서 실행계획을 읽는다.
- * 모드 우선순위: settings.plan.mode → plan 기록의 mode → classic(기본). 한도는 settings.plan 에서만 읽고, 모드가 쓰지 않는 값은 호출자가 고른다.
+ * 실행 경로가 프로젝트 기본 모드를 바꿀 수 있으므로 실제 실행 기록을 먼저 본다.
  * 어떤 모양이 와도 던지지 않는다.
  */
 export function readExecutionPlan(settings: unknown, tracedMode?: string | null): ExecutionPlan {
   const root = isObject(settings) ? settings : {};
   const plan = isObject(root.plan) ? root.plan : null;
-  const candidate = plan?.mode ?? tracedMode;
+  const candidate = tracedMode ?? plan?.mode;
   const mode = (CONTEXT_MODES as unknown[]).includes(candidate) ? (candidate as ContextMode) : "classic";
   const writer = isObject(root.writer) && typeof root.writer.name === "string" ? root.writer : null;
   const reevaluate = plan && isObject(plan.reevaluate) ? plan.reevaluate : {};

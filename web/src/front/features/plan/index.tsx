@@ -5,6 +5,7 @@ import type { Texts } from "../../i18n";
 import { RSC as SHARED } from "../../resource";
 import { loadPlanConfig, loadPlanDefaults, savePlanConfig, validationMessage, withPlanDefaults, type PlanDefaults } from "./api";
 import { GapChoice } from "./gap";
+import { GraphEditor } from "./graph";
 import { LimitsEditor } from "./limits";
 import { ModeChoice } from "./mode";
 import { PromptsEditor } from "./prompts";
@@ -56,6 +57,7 @@ export function PlanView({ t }: { t: Texts }) {
     <section aria-labelledby="page-title" className="grid gap-4">
       <h1 id="page-title" className="text-2xl font-semibold">{t[RSC.PLAN_TITLE_TEXT]}</h1>
       <p className="max-w-3xl text-sm text-muted">{t[RSC.PLAN_HINT_MESSAGE]}</p>
+      <GraphEditor t={t} />
       <form onSubmit={submit} className="grid gap-4" aria-labelledby="page-title" data-testid="plan-form">
         <ModeChoice mode={config.mode} t={t} onChange={(mode) => patch({ mode })} />
         <LimitsEditor config={config} t={t} onChange={patch} />

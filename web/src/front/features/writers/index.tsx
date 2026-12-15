@@ -7,6 +7,7 @@ import { api } from "../../lib/api";
 import type { Texts } from "../../i18n";
 import { RSC as SHARED } from "../../resource";
 import { RSC } from "./resource";
+import { RefinedExample } from "../plan/graph/refined-example";
 
 type Form = { id: number | null; name: string; engine: WriterEngine; mode: WriterMode; prompt: string; active: boolean };
 const blank: Form = { id: null, name: "", engine: "llm", mode: "batch", prompt: "", active: false };
@@ -101,6 +102,7 @@ export function WritersView({ t }: { t: Texts }) {
               </Field>
             </div>
             <Field label={t[RSC.WRITERS_PROMPT_LABEL]}><Textarea className="min-h-72" value={form.prompt} onChange={(e) => set("prompt", e.target.value)} /></Field>
+            <RefinedExample step="writer" t={t} current={form.prompt} apply={(sample) => set("prompt", sample)} />
             <div className="flex flex-wrap items-center gap-3">
               <Button type="submit">{t[SHARED.COMMON_SAVE_BUTTON]}</Button>
               {form.id !== null && !form.active && <Button type="button" variant="outline" onClick={() => void activate()}>{t[RSC.WRITERS_ACTIVATE_BUTTON]}</Button>}

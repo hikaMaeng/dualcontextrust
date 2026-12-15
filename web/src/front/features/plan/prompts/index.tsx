@@ -4,6 +4,7 @@ import { Textarea } from "../../../components/ui/input";
 import type { Texts } from "../../../i18n";
 import { PROMPT_KEYS, type PlanPrompts, type PromptKey } from "../api";
 import { RSC } from "./resource";
+import { RefinedExample } from "../graph/refined-example";
 
 type Props = { prompts: PlanPrompts; defaults: PlanPrompts; t: Texts; onChange: (key: PromptKey, value: string) => void };
 
@@ -48,6 +49,8 @@ export function PromptsEditor({ prompts, defaults, t, onChange }: Props) {
               value={prompts[key]}
               onChange={(e) => onChange(key, e.target.value)}
             />
+            {key === "evaluate" && <RefinedExample step={key} t={t}
+              current={prompts[key]} apply={(sample) => onChange(key, sample)} />}
           </div>
         ))}
       </CardContent>

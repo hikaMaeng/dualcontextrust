@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{fmt, sync::Arc};
 
-pub use graph::ContextExecutor;
+pub use graph::{workspace_plan, ContextExecutor};
 pub use judge::WeakJudge;
 
 #[derive(Debug)]
@@ -390,6 +390,7 @@ impl Service {
         let value = serde_json::to_value(workspace::Job {
             request: request.clone(),
             settings: config,
+            path: None,
             original_query: None,
         })
         .map_err(|error| AppError::Internal(error.to_string()))?;

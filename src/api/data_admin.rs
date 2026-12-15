@@ -170,6 +170,7 @@ impl EndpointInput {
             model: self.model.trim().into(),
             context_tokens,
             has_api_key: false,
+            reasoning_effort: None,
         }
     }
 }

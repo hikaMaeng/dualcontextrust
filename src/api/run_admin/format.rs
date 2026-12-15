@@ -34,12 +34,16 @@ pub(super) fn native(
     activity: Value,
 ) -> Value {
     let result = &snapshot["termination"]["result"];
-    let job = events(&snapshot)
-        .find_map(|entry| {
+    // The request graph may replace the execution mode or prompts before planning.
+    let effective = Run::snapshot_body_result(&snapshot, "cite-plan")
+        .and_then(|body| body.pointer("/plan/job"))
+        .or_else(|| Run::snapshot_body_result(&snapshot, "route"));
+    let job = effective.and_then(|job| job.pointer("/settings/config"))
+        .or_else(|| events(&snapshot).find_map(|entry| {
             entry
                 .pointer("/data/Input/incoming/value/settings/config")
                 .or_else(|| entry.pointer("/data/Body/inputs/0/value/settings/config"))
-        })
+        }))
         .unwrap_or(&Value::Null);
     let mut plan_config = job["plan"].clone();
     if !plan_config.is_object() {
@@ -50,7 +54,10 @@ pub(super) fn native(
     } else {
         "test"
     };
-    let mode = if source == "mcp" {
+    let mode = if let Some(mode) = result.pointer("/plan/path/mode").and_then(Value::as_str)
+        .or_else(|| effective.and_then(|job| job.pointer("/request/mode")).and_then(Value::as_str)) {
+        mode
+    } else if source == "mcp" {
         match request["effort"].as_str() {
             Some("middle") => "decompose",
             Some("high" | "xhigh") => "reevaluate",
@@ -131,15 +138,21 @@ pub(super) fn native(
             &json!({"before":activity["before"]["answer"],"after":activity["after"]["answer"]}),
         )
     };
-    let writer = array(&job["writers"])
+    let writer = if final_result.pointer("/plan/path/writer").and_then(Value::as_str) == Some("verified") {
+        json!({"name":final_result["writer"]["name"], "engine":"llm","mode":"batch",
+            "prompt":effective.and_then(|v| v.pointer("/path/writerPrompt"))})
+    } else {array(&job["writers"])
         .iter()
         .find(|w| {
-            request["writerId"]
-                .as_i64()
+            if let Some(id) = final_result.pointer("/plan/path/writerId") {
+                return id.is_number() && w["id"] == *id;
+            }
+            request["writerId"].as_i64()
                 .map_or_else(|| w["active"] == true, |id| w["id"] == id)
         })
         .cloned()
-        .unwrap_or_else(|| json!({"name":"기본 조립","engine":"template","mode":"batch"}));
+        .unwrap_or_else(|| json!({"name":final_result["writer"]["name"].as_str().unwrap_or("기본 조립"),
+            "engine":"template","mode":"batch"}))};
     let stage = if status == "running" {
         if written.is_object() {
             "answering"
@@ -208,6 +221,7 @@ pub(super) fn native(
         "routing":if entries.is_empty() {Value::Null} else {routing(entries,job)},
         "researcherRouting":routed_by,
         "settings":{"router":job["routing"],"groups":job["groups"],"writer":writer,
+            "path":effective.and_then(|job|job.get("path")),
             "plan":plan_config,"chat":job["ai"]["chat"],"embedding":job["ai"]["embedding"]},
         "pairs":pairs,"context":context,
         "answers":answers,"plan":plan,"planProgress":first(&[&final_result["planProgress"],&progress]),

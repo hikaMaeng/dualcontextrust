@@ -6,7 +6,8 @@ pub(super) async fn start_item(
     activation: &Activation,
     inputs: &[Message],
 ) -> Result<Value> {
-    let task: Task = decode(required(inputs, parallel::TASK)?)?;
+    let body = required(inputs, parallel::TASK)?;
+    let mut task: Task = decode(body)?;
     let job = load_job(store, activation, task.local_job.as_ref()).await?;
     let parents = inputs
         .iter()
@@ -15,6 +16,9 @@ pub(super) async fn start_item(
         .collect::<Result<Vec<_>>>()?;
     let step = match evidence::search_input(&job, &task.item, &parents) {
         Ok((query, carry)) => {
+            if let Some(verification) = body["verificationQuery"].as_str() {
+                task.item.query = verification.to_owned();
+            }
             let work = Work {
                 task,
                 query,
@@ -23,10 +27,7 @@ pub(super) async fn start_item(
                 previous: None,
             };
             let config = &job.settings.config;
-            if job.request.mode(config) != Mode::Classic
-                && config.plan.gap_check != GapCheck::Off
-                && !parents.is_empty()
-            {
+            if job.decompose() && config.plan.gap_check != GapCheck::Off && !parents.is_empty() {
                 ItemStep::Assess { work, parents }
             } else {
                 ItemStep::Research(work)
@@ -65,18 +66,20 @@ pub(super) async fn route_researchers(
         .iter()
         .enumerate()
         .map(|(index, id)| {
-            let vector_capable = config.researchers.iter().any(|researcher| {
-                researcher.id == *id && researcher.kind.uses_embeddings()
-            });
-            let needs_procedure = config
+            let vector_capable = config
                 .researchers
                 .iter()
-                .find(|researcher| researcher.id == *id)
-                .is_some_and(|researcher| {
-                    config.procedures.iter().any(|procedure| {
-                        procedure.enabled && researcher.procedure_ids.contains(&procedure.id)
-                    })
-                });
+                .any(|researcher| researcher.id == *id && researcher.kind.uses_embeddings());
+            let needs_procedure = job.procedure_policy() != Some(false)
+                && config
+                    .researchers
+                    .iter()
+                    .find(|researcher| researcher.id == *id)
+                    .is_some_and(|researcher| {
+                        config.procedures.iter().any(|procedure| {
+                            procedure.enabled && researcher.procedure_ids.contains(&procedure.id)
+                        })
+                    });
             SearchJob {
                 index,
                 researcher: *id,
@@ -235,6 +238,7 @@ pub(super) async fn verify_evidence(
     }
     let mut result = CitedItemResult::empty(&routed.work.task.item.id);
     match evidence::verify_search(
+        job.path.as_ref(),
         &job.settings.config,
         &models,
         &routed.work.task.item,
@@ -556,9 +560,15 @@ pub(super) async fn assess_gap(
                         item: Some(work.task.item.id.clone()),
                     })
                     .collect::<Vec<_>>();
-                if let Ok(findings) =
-                    evidence::verify_search(config, &models, &work.task.item, &work.carry, &pairs)
-                        .await
+                if let Ok(findings) = evidence::verify_search(
+                    job.path.as_ref(),
+                    config,
+                    &models,
+                    &work.task.item,
+                    &work.carry,
+                    &pairs,
+                )
+                .await
                 {
                     let mut reused = CitedItemResult::empty(&work.task.item.id);
                     reused.findings = findings;
