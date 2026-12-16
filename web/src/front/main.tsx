@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
-import { Activity, Cable, FlaskConical, GitBranch, History, ListChecks, Network, PenLine, Search, Settings } from "lucide-react";
+import { Activity, Cable, FlaskConical, GitBranch, History, ListChecks, Network, PenLine, Search, Settings, Users } from "lucide-react";
 import { Button } from "./components/ui/button";
 import { AccountMenu, AuthGate } from "./features/auth";
 import { PlanView } from "./features/plan";
 import { ProceduresView } from "./features/procedures";
 import { ProjectCreate, ProjectDeleteStatus, ProjectNavigation, useProjectCatalog } from "./features/projects";
+import { ProjectMembers } from "./features/projects/members";
 import { ResearchersView } from "./features/researchers";
 import { RouterView } from "./features/router";
 import { RunsView } from "./features/runs";
@@ -29,7 +30,7 @@ if (compactRoute) window.location.replace(`/compact${oldHash}`);
 document.documentElement.lang = language;
 document.documentElement.dir = direction(language);
 
-type Page = "researchers" | "procedures" | "router" | "plan" | "writers" | "settings" | "try" | "runs" | "mcp";
+type Page = "researchers" | "procedures" | "router" | "plan" | "writers" | "settings" | "try" | "runs" | "mcp" | "members";
 type DatabaseStatus = { koreanConfig: boolean; koreanSample: string | null };
 
 const pages: { id: Page; label: string; icon: typeof Search }[] = [
@@ -39,6 +40,7 @@ const pages: { id: Page; label: string; icon: typeof Search }[] = [
   { id: "plan", label: t[RSC.APP_NAV_PLAN_BUTTON], icon: Network },
   { id: "writers", label: t[RSC.APP_NAV_WRITERS_BUTTON], icon: PenLine },
   { id: "settings", label: t[RSC.APP_NAV_SETTINGS_BUTTON], icon: Settings },
+  { id: "members", label: t["app.members.title"], icon: Users },
   { id: "try", label: t[RSC.APP_NAV_TRY_BUTTON], icon: FlaskConical },
   { id: "runs", label: t[RSC.APP_NAV_RUNS_BUTTON], icon: History },
   { id: "mcp", label: language === "ko" ? "MCP 연결" : "MCP connection", icon: Cable },
@@ -89,6 +91,7 @@ function App({ email }: { email: string }) {
   const blocked = entry && (requesting || entry.state === "deleting" || entry.state === "delete-failed");
   const missing = Boolean(project && catalog.projects && !entry && !requesting);
   const showProject = Boolean(entry && !blocked);
+  const manageMembers = entry?.isOwner && entry.state === "ready";
 
   useEffect(() => {
     const onHash = () => setPage(fromHash());
@@ -108,7 +111,8 @@ function App({ email }: { email: string }) {
 
   useEffect(() => {
     if (missing) window.location.replace("/");
-  }, [missing]);
+    else if (entry && page === "members" && !manageMembers) window.location.replace("#researchers");
+  }, [missing, entry, page, manageMembers]);
 
   return (
     <div className="workspace-shell flex min-h-screen bg-canvas text-fg">
@@ -116,7 +120,7 @@ function App({ email }: { email: string }) {
         <a className="px-2 pt-1 text-base font-semibold" href="/">DualContext <span className="ms-1 text-xs font-normal text-muted">Rust</span></a>
         <ProjectNavigation active={project} t={t}>
           <nav aria-label={t[RSC.APP_SHELL_NAV_PRIMARY_LABEL]} className="grid gap-1">
-            {pages.map(({ id, label, icon: Icon }) => (
+            {pages.filter(({ id }) => id !== "members" || manageMembers).map(({ id, label, icon: Icon }) => (
               <Button key={id} asChild variant="ghost" size="sm" className="justify-start">
                 <a href={`#${id}`} aria-current={page === id ? "page" : undefined}>
                   <Icon aria-hidden="true" className="h-4 w-4" />{label}
@@ -140,6 +144,8 @@ function App({ email }: { email: string }) {
         {showProject && page === "plan" && <PlanView t={t} />}
         {showProject && page === "writers" && <WritersView t={t} />}
         {showProject && page === "settings" && <SettingsView t={t} />}
+        {showProject && manageMembers && page === "members" &&
+          <ProjectMembers project={entry} owner={email} t={t} />}
         {showProject && page === "try" && <TryView t={t} />}
         {showProject && page === "runs" && <RunsView t={t} />}
         {showProject && project && page === "mcp" && <McpConnection project={project} />}

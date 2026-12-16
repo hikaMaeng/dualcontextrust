@@ -15,12 +15,15 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-pub use {auth::account_command, mcp::stdio};
+pub use {
+    auth::{account_command, assign_project},
+    mcp::stdio,
+};
 
 pub async fn router(
     app: Arc<dyn Application>,
@@ -31,11 +34,25 @@ pub async fn router(
     let machine = Router::new()
         .route(
             "/api/projects",
-            get(move || async move {
-                let mut projects = public_projects.project_ids();
-                projects.sort_by_key(|project| project != &default_project);
-                Json(projects)
-            }),
+            get(
+                move |account: Option<Extension<auth::SessionAccount>>| async move {
+                    let mut projects = if let Some(Extension(account)) = account {
+                        let mut ids = public_projects
+                            .catalog(&account.0)
+                            .await?
+                            .into_iter()
+                            .filter(|entry| entry.state == "ready")
+                            .map(|entry| entry.id)
+                            .collect::<Vec<_>>();
+                        ids.sort();
+                        ids
+                    } else {
+                        public_projects.project_ids()
+                    };
+                    projects.sort_by_key(|project| project != &default_project);
+                    Ok::<_, HttpError>(Json(projects))
+                },
+            ),
         )
         .route("/api/projects/{project}/documents", post(put_document))
         .route("/api/projects/{project}/augment", post(augment))

@@ -4,6 +4,7 @@ from http.cookies import SimpleCookie
 import json
 import os
 import secrets
+import time
 from urllib.parse import urlsplit
 
 
@@ -51,11 +52,87 @@ class Client:
             connection.close()
 
 
+def check_membership(owner, credentials, key):
+    base = owner.origin
+    participant = Client(base)
+    login = {"email": os.environ["DC_MEMBER_SMOKE_EMAIL"], "password": os.environ["DC_MEMBER_SMOKE_PASSWORD"]}
+    assert credentials["email"].lower() != login["email"].lower()
+    participant.call("POST", "/api/auth/login", 200, login, origin=base)
+    catalog = "/api/project-catalog"
+    project = "members-" + secrets.token_hex(6)
+    path = f"{catalog}/{project}"
+    members = path + "/members"
+    target = {"email": " " + login["email"].upper() + " "}
+    email = login["email"].lower()
+
+    def entries(client):
+        return {p["id"]: p["isOwner"] for p in json.loads(client.call("GET", catalog, 200))}
+
+    def create(client):
+        client.call("POST", catalog, 202, {"id": project, "name": project}, origin=base)
+        for _ in range(120):
+            if project in json.loads(client.call("GET", "/api/projects", 200)):
+                return
+            time.sleep(0.5)
+        raise AssertionError("Project never became ready")
+
+    def remove(client):
+        client.call("DELETE", path, 202, origin=base)
+        for _ in range(120):
+            if project not in entries(client):
+                return
+            time.sleep(0.5)
+        raise AssertionError("Project deletion did not finish")
+
+    def denied():
+        assert project not in entries(participant)
+        assert project not in json.loads(participant.call("GET", "/api/projects", 200))
+        for route in (f"/projects/{project}/api/admin/status", f"/projects/{project}/api/admin/ai-server",
+                      f"/api/projects/{project}/settings", f"/api/projects/{project}/graph", members):
+            participant.call("GET", route, 404)
+        for prefix in ("/projects", "/api/projects"):
+            participant.call("POST", f"{prefix}/{project}/mcp", 404, {}, origin=base)
+
+    before = entries(participant)
+    create(owner)
+    assert entries(owner)[project]
+    assert project in json.loads(Client(base).call("GET", "/api/projects", 200, bearer=key))
+    denied()
+    owner.call("POST", members, 403, target)
+    owner.call("POST", members, 409, {"email": credentials["email"]}, origin=base)
+    owner.call("POST", members, 409, {"email": project + "@example.invalid"}, origin=base)
+    assert json.loads(owner.call("POST", members, 200, target, origin=base)) == [email]
+    owner.call("POST", members, 409, target, origin=base)
+    assert entries(participant) == {**before, project: False}
+    participant.call("POST", "/api/auth/logout", 204, origin=base)
+    participant.call("POST", "/api/auth/login", 200, login, origin=base)
+    assert entries(participant) == {**before, project: False}
+    assert project in json.loads(participant.call("GET", "/api/projects", 200))
+    participant.call("GET", f"/projects/{project}/api/admin/status", 200)
+    participant.call("GET", f"/api/projects/{project}/settings", 200)
+    participant.call("GET", members, 404)
+    participant.call("POST", members, 404, target, origin=base)
+    participant.call("DELETE", members, 404, target, origin=base)
+    participant.call("DELETE", path, 404, origin=base)
+    assert json.loads(owner.call("GET", members, 200)) == [email]
+    assert json.loads(owner.call("DELETE", members, 200, target, origin=base)) == []
+    denied()
+    owner.call("POST", members, 200, target, origin=base)
+    remove(owner)
+    create(participant)
+    assert entries(participant)[project] and project not in entries(owner)
+    assert json.loads(participant.call("GET", members, 200)) == []
+    remove(participant)
+    participant.call("POST", "/api/auth/logout", 204, origin=base)
+    print("project membership smoke passed")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("origin")
     parser.add_argument("--project", default="default")
     parser.add_argument("--change-password", action="store_true", help="Use with a disposable test account")
+    parser.add_argument("--members", action="store_true", help="Exercise sharing on a disposable project with a second account")
     args = parser.parse_args()
     base = args.origin.rstrip("/")
     email = os.environ["DC_AUTH_SMOKE_EMAIL"]
@@ -110,6 +187,9 @@ def main():
         current.call("POST", login_path, 200, new_login, origin=base)
         current.call("POST", pass_path, 204, {"currentPassword": changed, "newPassword": password}, origin=base)
         current.call("POST", login_path, 200, login, origin=base)
+
+    if args.members:
+        check_membership(current, login, key)
 
     old_cookie = current.cookie
     current.call("POST", logout_path, 204, origin=base)

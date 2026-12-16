@@ -1,7 +1,7 @@
 use super::{source_error, Database, Failure, Settings};
 use crate::domain::AppError;
 use serde::{Deserialize, Serialize};
-use tokio_postgres::Client;
+use tokio_postgres::{Client, GenericClient};
 
 pub(super) const ROLE: &str = "dc_workspace_catalog";
 
@@ -36,6 +36,7 @@ pub struct NewProject {
 pub struct ProjectEntry {
     pub id: String,
     pub name: String,
+    pub is_owner: bool,
     pub state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delete_stage: Option<String>,
@@ -44,9 +45,17 @@ pub struct ProjectEntry {
 }
 
 impl Database {
-    pub async fn catalog(&self) -> Result<Vec<ProjectEntry>, AppError> {
+    pub async fn catalog(&self, email: &str) -> Result<Vec<ProjectEntry>, AppError> {
         let db = self.control.get().await.map_err(source_error)?;
-        let rows = db.query("SELECT id,name,state,delete_stage FROM dc_project_registry WHERE state <> 'deleted' ORDER BY lower(name),id", &[]).await.map_err(source_error)?;
+        let rows = db
+            .query(
+                "SELECT id,name,state,delete_stage,is_owner FROM dc_project_registry
+             JOIN dc_project_access ON project=id
+             WHERE email=$1 AND state <> 'deleted' ORDER BY lower(name),id",
+                &[&email],
+            )
+            .await
+            .map_err(source_error)?;
         drop(db);
         if rows
             .iter()
@@ -61,6 +70,7 @@ impl Database {
                 ProjectEntry {
                     id: row.get(0),
                     name: row.get(1),
+                    is_owner: row.get(4),
                     creating: state == "starting",
                     state,
                     delete_stage: row.get(3),
@@ -69,35 +79,50 @@ impl Database {
             .collect())
     }
 
-    pub async fn create_project(&self, project: NewProject) -> Result<(), AppError> {
+    pub async fn create_project(&self, project: NewProject, email: &str) -> Result<(), AppError> {
         let id = project.id.trim();
         let name = project.name.trim();
         if !valid_slug(id) || name.is_empty() || name.chars().count() > 80 {
             return Err(AppError::BadRequest("Invalid project name or ID".into()));
         }
-        let db = self.control.get().await.map_err(source_error)?;
-        let count = db.execute(
+        let mut db = self.control.get().await.map_err(source_error)?;
+        let tx = db.transaction().await.map_err(source_error)?;
+        let count = tx.execute(
             "INSERT INTO dc_project_registry(id,name,state) VALUES ($1,$2,'starting')
              ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, state='starting', migrated=false, managed=true,
              changed_at=now(),error=NULL,delete_stage=NULL WHERE dc_project_registry.state='deleted' OR
-             (dc_project_registry.state='failed' AND dc_project_registry.managed AND dc_project_registry.name=EXCLUDED.name)",
-            &[&id,&name],
+             (dc_project_registry.state='failed' AND dc_project_registry.managed AND dc_project_registry.name=EXCLUDED.name
+              AND EXISTS (SELECT FROM dc_project_owners WHERE project=$1 AND email=$3))",
+            &[&id,&name,&email],
         ).await.map_err(source_error)?;
         if count == 0 {
             return Err(AppError::Conflict("Project ID already exists".into()));
         }
+        tx.execute("DELETE FROM dc_project_members WHERE project=$1", &[&id])
+            .await
+            .map_err(source_error)?;
+        tx.execute(
+            "INSERT INTO dc_project_owners(project,email) VALUES ($1,$2)
+                    ON CONFLICT(project) DO UPDATE SET email=EXCLUDED.email",
+            &[&id, &email],
+        )
+        .await
+        .map_err(source_error)?;
+        tx.commit().await.map_err(source_error)?;
         Ok(())
     }
 
-    pub async fn delete_project(&self, project: &str) -> Result<String, AppError> {
-        let db = self.control.get().await.map_err(source_error)?;
-        let row = db.query_opt(
+    pub async fn delete_project(&self, project: &str, email: &str) -> Result<String, AppError> {
+        let mut db = self.control.get().await.map_err(source_error)?;
+        let tx = db.transaction().await.map_err(source_error)?;
+        let row = tx.query_opt(
             "UPDATE dc_project_registry SET state='deleting', delete_stage=COALESCE(delete_stage,'queued'), changed_at=now()
-             WHERE id=$1 AND state NOT IN ('deleted','starting') RETURNING delete_stage",
-            &[&project],
+             WHERE id=$1 AND state NOT IN ('deleted','starting')
+             AND EXISTS (SELECT FROM dc_project_owners WHERE project=$1 AND email=$2) RETURNING delete_stage",
+            &[&project,&email],
         ).await.map_err(source_error)?;
         let Some(row) = row else {
-            let starting = db
+            let starting = tx
                 .query_opt(
                     "SELECT 1 FROM dc_project_registry WHERE id=$1 AND state='starting'",
                     &[&project],
@@ -110,9 +135,92 @@ impl Database {
                 AppError::NotFound("Unknown project".into())
             });
         };
+        tx.execute(
+            "DELETE FROM dc_project_members WHERE project=$1",
+            &[&project],
+        )
+        .await
+        .map_err(source_error)?;
+        tx.commit().await.map_err(source_error)?;
         self.projects.write().unwrap().remove(project);
         Ok(row.get(0))
     }
+
+    pub(crate) async fn project_members(
+        &self,
+        project: &str,
+        owner: &str,
+        change: MemberChange<'_>,
+    ) -> Result<Vec<String>, AppError> {
+        let mut db = self.control.get().await.map_err(source_error)?;
+        let tx = db.transaction().await.map_err(source_error)?;
+        // Serialize changes with deletion and check current ownership under the lock.
+        tx.query_opt(
+            "SELECT FROM dc_project_registry r JOIN dc_project_owners o ON o.project=r.id
+                      WHERE id=$1 AND email=$2 AND state='ready' FOR UPDATE OF r",
+            &[&project, &owner],
+        )
+        .await
+        .map_err(source_error)?
+        .ok_or_else(|| AppError::NotFound("Unknown project".into()))?;
+        match change {
+            MemberChange::List => {}
+            MemberChange::Add(email) => {
+                if email == owner {
+                    return Err(AppError::Conflict("Already the owner".into()));
+                }
+                let added = tx
+                    .execute(
+                        "INSERT INTO dc_project_members(project,email)
+                     SELECT $1,email FROM dc_auth_users WHERE email=$2 ON CONFLICT DO NOTHING",
+                        &[&project, &email],
+                    )
+                    .await
+                    .map_err(source_error)?;
+                if added == 0 {
+                    return Err(AppError::Conflict(
+                        "Unknown account or already a member".into(),
+                    ));
+                }
+            }
+            MemberChange::Remove(email) => {
+                tx.execute(
+                    "DELETE FROM dc_project_members WHERE project=$1 AND email=$2",
+                    &[&project, &email],
+                )
+                .await
+                .map_err(source_error)?;
+            }
+        }
+        let rows = tx
+            .query(
+                "SELECT email FROM dc_project_members WHERE project=$1 ORDER BY email",
+                &[&project],
+            )
+            .await
+            .map_err(source_error)?;
+        tx.commit().await.map_err(source_error)?;
+        Ok(rows.into_iter().map(|row| row.get(0)).collect())
+    }
+}
+
+pub(crate) enum MemberChange<'a> {
+    List,
+    Add(&'a str),
+    Remove(&'a str),
+}
+
+pub(crate) async fn assign_initial_projects(db: &impl GenericClient) -> Result<(), Failure> {
+    db.execute(
+        "INSERT INTO dc_project_owners(project,email)
+                SELECT id, initial.email FROM dc_project_registry
+                CROSS JOIN (SELECT CASE WHEN count(*)=1 THEN min(email) END AS email
+                            FROM dc_auth_users HAVING count(*)>0) initial
+                WHERE state <> 'deleted' ON CONFLICT DO NOTHING",
+        &[],
+    )
+    .await?;
+    Ok(())
 }
 
 pub(super) async fn setup(admin: &Client, settings: &Settings) -> Result<(), Failure> {
@@ -130,6 +238,9 @@ pub(super) async fn setup(admin: &Client, settings: &Settings) -> Result<(), Fai
     admin.batch_execute(&format!("GRANT CONNECT ON DATABASE postgres TO {role};
         GRANT USAGE ON SCHEMA public TO {role};
         GRANT SELECT,INSERT ON dc_project_registry TO {role};
+        GRANT SELECT,INSERT,UPDATE ON dc_project_owners TO {role};
+        GRANT SELECT,INSERT,DELETE ON dc_project_members TO {role};
+        GRANT SELECT ON dc_project_access TO {role};
         GRANT SELECT,INSERT,DELETE ON dc_model_slots TO {role};
         GRANT SELECT,INSERT,UPDATE,DELETE ON dc_auth_users, dc_auth_sessions TO {role};
         GRANT UPDATE(name,state,migrated,managed,changed_at,error,delete_stage) ON dc_project_registry TO {role};")).await?;
@@ -148,7 +259,7 @@ pub(super) async fn setup(admin: &Client, settings: &Settings) -> Result<(), Fai
             )
             .await?;
     }
-    Ok(())
+    assign_initial_projects(admin).await
 }
 
 pub(super) fn valid_slug(id: &str) -> bool {

@@ -4,7 +4,7 @@ mod store;
 use self::accounts::{Accounts, Credentials};
 use crate::infra::database::{Database, Failure};
 use axum::{
-    extract::{DefaultBodyLimit, Request, State},
+    extract::{DefaultBodyLimit, RawPathParams, Request, State},
     http::{header, uri::Authority, HeaderMap, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -35,6 +35,11 @@ const SECURE_SESSION_COOKIE: &str = "__Host-dc_session";
 
 type AuthSession = axum_login::AuthSession<Accounts>;
 type AuthResult = Result<Response, Response>;
+
+#[derive(Clone)]
+pub(super) struct SessionAccount(pub String);
+
+pub(super) use accounts::email;
 
 #[derive(Clone)]
 struct AuthPolicy {
@@ -291,12 +296,38 @@ async fn check_origin(
 async fn session_access(
     auth: AuthSession,
     origin: Extension<Origin>,
-    request: Request,
+    params: RawPathParams,
+    mut request: Request,
     next: Next,
 ) -> Response {
-    if auth.user().await.is_none() {
+    let Some(user) = auth.user().await else {
         return unauthorized();
+    };
+    if let Some((_, project)) = params.iter().find(|(name, _)| *name == "project") {
+        let db = match auth.backend().pool.get().await {
+            Ok(db) => db,
+            Err(error) => return internal(error),
+        };
+        match db
+            .query_opt(
+                "SELECT FROM dc_project_access JOIN dc_project_registry ON project=id
+             WHERE project=$1 AND email=$2 AND state <> 'deleted'",
+                &[&project, &user.email],
+            )
+            .await
+        {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({"error":"Unknown project"})),
+                )
+                    .into_response()
+            }
+            Err(error) => return internal(error),
+        }
     }
+    request.extensions_mut().insert(SessionAccount(user.email));
     check_origin(origin, request, next).await
 }
 
@@ -304,13 +335,14 @@ async fn machine_access(
     State(policy): State<AuthPolicy>,
     auth: AuthSession,
     origin: Extension<Origin>,
+    params: RawPathParams,
     request: Request,
     next: Next,
 ) -> Response {
     if policy.bearer_matches(request.headers()) {
         return next.run(request).await;
     }
-    session_access(auth, origin, request, next).await
+    session_access(auth, origin, params, request, next).await
 }
 
 async fn compact(auth: AuthSession) -> Response {
@@ -381,7 +413,7 @@ async fn change_password(
     {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({"error": "Use 12 to 256 UTF-8 bytes on one line"})),
+            Json(json!({"error": accounts::PASSWORD_REQUIREMENTS})),
         )
             .into_response());
     }
@@ -426,4 +458,32 @@ fn internal(error: impl std::fmt::Display) -> Response {
 pub async fn account_command(operation: &str, email: &str) -> Result<(), Failure> {
     let database = Database::connect()?;
     accounts::account_command(database.control_pool(), operation, email).await
+}
+
+pub async fn assign_project(address: &str, project: &str) -> Result<(), Failure> {
+    let email = email(address).ok_or("Invalid email address")?;
+    let database = Database::connect()?;
+    let mut db = database.control_pool().get().await?;
+    let tx = db.transaction().await?;
+    tx.query_opt(
+        "SELECT FROM dc_project_registry WHERE id=$1 AND state <> 'deleted' FOR UPDATE",
+        &[&project],
+    )
+    .await?
+    .ok_or("Unknown project")?;
+    let assigned = tx.execute(
+        "INSERT INTO dc_project_owners(project,email)
+         SELECT $1,email FROM dc_auth_users WHERE email=$2
+         ON CONFLICT(project) DO UPDATE SET email=EXCLUDED.email WHERE dc_project_owners.email IS NULL",
+        &[&project,&email]).await?;
+    if assigned == 0 {
+        return Err("Unknown account or project already has an owner".into());
+    }
+    tx.execute(
+        "DELETE FROM dc_project_members WHERE project=$1 AND email=$2",
+        &[&project, &email],
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }

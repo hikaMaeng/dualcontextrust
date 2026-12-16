@@ -495,6 +495,7 @@ pub(super) async fn augment(
 
 pub(super) async fn status(
     Extract(state): Extract<State>,
+    axum::Extension(account): axum::Extension<crate::api::auth::SessionAccount>,
     Path(project): Path<String>,
 ) -> Result<Json<Value>, AdminError> {
     let db = state
@@ -515,7 +516,7 @@ pub(super) async fn status(
         (SELECT count(*) FROM dc_runs WHERE request IS NOT NULL AND failure IS NULL AND snapshot->>'termination' IS NULL)",&[]).await.map_err(database_error)?;
     let name = state
         .db
-        .catalog()
+        .catalog(&account.0)
         .await
         .unwrap_or_default()
         .into_iter()

@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, env, sync::RwLock};
 use tokio_postgres::{Config, NoTls};
 
+pub(crate) use catalog::{assign_initial_projects, MemberChange};
 pub use catalog::{NewProject, ProjectEntry};
 pub use provision::{project_control, provision};
 pub use runs::{Entry, Runs, SnapshotFault};

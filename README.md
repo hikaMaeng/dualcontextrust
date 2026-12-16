@@ -30,7 +30,7 @@ Invoke-RestMethod http://127.0.0.1:18083/health
 
 ### 로그인 계정
 
-Docker 운영자가 계정을 만든다. 계정에는 인스턴스의 모든 프로젝트를 관리할 권한이 있다. 로컬 HTTP는 루프백 주소에서 열고, 다른 기기에서 접속할 때는 TLS 프록시의 HTTPS 주소를 사용한다.
+Docker 운영자가 계정을 만든다. 로그인하면 자신이 만든 프로젝트와 구성원으로 참여한 프로젝트가 보인다. 로컬 HTTP는 루프백 주소에서 열고, 다른 기기에서 접속할 때는 TLS 프록시의 HTTPS 주소를 사용한다.
 
 ```powershell
 $email = Read-Host '로그인 이메일'
@@ -47,7 +47,21 @@ try {
 }
 ```
 
-비밀번호는 UTF-8 기준 12~256바이트다. 화면의 계정 메뉴에서 변경하거나, 위 명령으로 재설정한다. 변경과 재설정은 기존 세션을 모두 만료시킨다. 계정을 지우려면 Docker에서 `dualcontextrust account remove <이메일>`을 실행한다. 프로젝트 자료는 그대로 보관된다.
+새 비밀번호는 6자 이상이어야 하며 UTF-8 기준으로 256바이트까지 허용한다. 화면의 계정 메뉴에서 변경하거나 위 명령으로 재설정한다. 변경과 재설정은 기존 세션을 모두 만료시킨다. 계정을 지우려면 Docker에서 `dualcontextrust account remove <이메일>`을 실행한다. 프로젝트 자료는 그대로 보관된다.
+
+### 프로젝트 구성원 관리
+
+프로젝트를 만든 사람이 소유자다. 소유자는 프로젝트 메뉴의 **구성원 관리**에서 같은 서버에 등록된 이메일을 입력하고 **추가**를 누른다. 추가된 계정으로 로그인하면 프로젝트 이름 아래에 **참가자**가 표시된다. 이미 로그인한 경우에도 목록을 새로 불러올 때 반영된다.
+
+참가자는 자료와 설정을 편집하고 실행 결과를 조회할 수 있다. 구성원 관리와 프로젝트 삭제는 소유자만 맡는다. 소유자가 **제외**를 누르고 확인하면 그 계정은 다음 요청부터 프로젝트에 접근할 수 없다. 서버용 Bearer 키와 Docker의 stdio 연결은 계정별 권한과 별개로 동작한다.
+
+기존 서버를 처음 업그레이드할 때 계정이 하나면 그 계정이 기존 프로젝트를 맡는다. 계정이 없는 서버에서는 처음 만든 계정이 기본 프로젝트의 소유자가 된다. 기존 계정이 여러 개이거나 소유자 계정을 삭제한 경우에는 Docker 운영자가 소유자 없는 프로젝트에 다음 명령으로 소유자를 지정한다.
+
+```powershell
+$email = Read-Host '소유자 이메일'
+$project = Read-Host '프로젝트 ID'
+docker compose exec -T --user 65532:65532 app dualcontextrust account assign-project $email $project
+```
 
 ## MCP
 
@@ -83,6 +97,8 @@ cargo test --locked
 ```
 
 인증 스모크에는 `DC_AUTH_SMOKE_EMAIL`, `DC_AUTH_SMOKE_PASSWORD`, `DC_HTTP_API_KEY`를 전달한다. `--change-password`는 시험용 계정에서 사용한다.
+
+구성원 관리까지 검사하려면 두 번째 시험 계정을 `DC_MEMBER_SMOKE_EMAIL`과 `DC_MEMBER_SMOKE_PASSWORD`에 설정하고 `--members`를 붙인다. 이 검사는 임시 프로젝트를 만들고 삭제한다.
 
 ```powershell
 python scripts/auth-smoke.py http://127.0.0.1:18083 --project default

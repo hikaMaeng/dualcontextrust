@@ -32,7 +32,9 @@ export function ProjectNavigation({ active, children, t }: { active: string | nu
             const blocked = busy || state === "delete-failed";
             const label = <>
               <Icon aria-hidden="true" className="h-4 w-4 shrink-0" />
-              <span className="min-w-0 flex-1 break-words">{name}<span className="block text-xs font-normal text-muted" dir="ltr">{id}</span></span>
+              <span className="min-w-0 flex-1 break-words">{name}<span className="block text-xs font-normal text-muted">
+                <bdi dir="ltr">{id}</bdi>{!project.isOwner && ` · ${t["app.members.participant"]}`}
+              </span></span>
               {selected && !blocked && <ChevronDown aria-hidden="true" className="h-4 w-4 shrink-0" />}
             </>;
             const style = `flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm ${selected ? "font-semibold" : "text-muted"}`;
@@ -41,7 +43,7 @@ export function ProjectNavigation({ active, children, t }: { active: string | nu
                 <div className={`flex items-center gap-0.5 rounded-md pe-1 ${selected ? "bg-canvas" : ""}`}>
                   {blocked ? <span className={`${style} opacity-60`} aria-disabled="true">{label}</span> :
                     <a href={projectPath(id)} aria-current={selected ? "location" : undefined} className={`${style} hover:text-fg`}>{label}</a>}
-                  {!busy && <ProjectDeleteButton project={project} t={t} />}
+                  {!busy && project.isOwner && <ProjectDeleteButton project={project} t={t} />}
                 </div>
                 <ProjectDeleteStatus project={project} requesting={requesting} requestFailed={catalog.requestFailed.has(id)} t={t} />
                 {selected && !blocked && <div className="ms-3 mt-1 border-s border-line ps-1">{children}</div>}

@@ -1,7 +1,7 @@
 import { Emitter } from "../Emitter.js";
 
 export type ProjectDeletionStage = "queued" | "engine" | "database" | "storage" | "registry";
-export type Project = { id: string; name: string; creating?: boolean } & (
+export type Project = { id: string; name: string; isOwner: boolean; creating?: boolean } & (
   { state: "inactive" | "starting" | "ready" | "failed" } |
   { state: "deleting" | "delete-failed"; deleteStage: ProjectDeletionStage }
 );
@@ -45,7 +45,7 @@ export class ProjectCatalog extends Emitter {
     else if (result === null) this.requestFailed.add(id);
     else if (this.projects) {
       this.projects = this.projects.map((project) => project.id === id
-        ? { id, name: project.name, state: "deleting", deleteStage: result }
+        ? { ...project, state: "deleting", deleteStage: result }
         : project);
     }
     this.emit();

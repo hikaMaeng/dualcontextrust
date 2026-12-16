@@ -23,6 +23,13 @@ async fn main() -> Result<(), Failure> {
         "account" => {
             let operation = arguments.next().ok_or("Missing account operation")?;
             let email = arguments.next().ok_or("Missing email address")?;
+            if operation == "assign-project" {
+                let project = arguments.next().ok_or("Missing project ID")?;
+                if arguments.next().is_some() {
+                    return Err("Use account assign-project <email> <project>".into());
+                }
+                return api::assign_project(&email, &project).await;
+            }
             if arguments.next().is_some() {
                 return Err("Use account set-password <email> or account remove <email>".into());
             }
@@ -31,7 +38,8 @@ async fn main() -> Result<(), Failure> {
         "serve" | "worker" | "--stdio" | "serve-inline-evaluation" => {}
         _ => {
             return Err(
-                "usage: dualcontextrust [serve|worker|ledger|provision|account|--stdio [project]]".into(),
+                "usage: dualcontextrust [serve|worker|ledger|provision|account|--stdio [project]]"
+                    .into(),
             )
         }
     }

@@ -492,13 +492,23 @@ $("sign-out").addEventListener("click", async () => {
   }
 });
 
-window.addEventListener("focus", () => {
-  void request("/api/auth/session").catch(() => {});
-});
-
 try {
-  const projects = await request("/api/projects");
-  project.replaceChildren(...projects.map((id) => element("option", { value: id }, id === "dualcontext" ? "DualContext" : id)));
+  const [session, projects] = await Promise.all([request("/api/auth/session"), request("/api/projects")]);
+  if (!projects.length) location.replace("/");
+  window.addEventListener("focus", () => {
+    void Promise.all([request("/api/auth/session"), request("/api/projects")]).then(([current, ids]) => {
+      if (current.email !== session.email || !ids.includes(project.value)) location.reload();
+      else if (ids.join() !== Array.from(project.options, option => option.value).join()) {
+        const selected = project.value;
+        populate(ids);
+        project.value = selected;
+      }
+    }).catch(() => {});
+  });
+  function populate(ids) {
+    project.replaceChildren(...ids.map((id) => element("option", { value: id }, id === "dualcontext" ? "DualContext" : id)));
+  }
+  populate(projects);
   const saved = localStorage.getItem("dualcontext.project");
   if (projects.includes(saved)) project.value = saved;
   project.disabled = false;

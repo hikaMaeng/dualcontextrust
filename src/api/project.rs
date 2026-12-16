@@ -1,13 +1,16 @@
-use super::HttpError;
+use super::{
+    auth::{email, SessionAccount},
+    HttpError,
+};
 use crate::{
     domain::AppError,
-    infra::database::{Database, NewProject, ProjectEntry},
+    infra::database::{Database, MemberChange, NewProject, ProjectEntry},
 };
 use axum::{
     extract::{Path, State},
     http::StatusCode,
     routing::{delete, get},
-    Json, Router,
+    Extension, Json, Router,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -16,30 +19,92 @@ pub(super) fn routes(database: Arc<Database>) -> Router {
     Router::new()
         .route("/api/project-catalog", get(list).post(create))
         .route("/api/project-catalog/{project}", delete(remove))
+        .route(
+            "/api/project-catalog/{project}/members",
+            get(members).post(add_member).delete(remove_member),
+        )
         .route("/projects/{project}/health", get(health))
         .with_state(database)
 }
 
-async fn list(State(database): State<Arc<Database>>) -> Result<Json<Vec<ProjectEntry>>, HttpError> {
-    Ok(Json(database.catalog().await?))
+async fn list(
+    State(database): State<Arc<Database>>,
+    Extension(account): Extension<SessionAccount>,
+) -> Result<Json<Vec<ProjectEntry>>, HttpError> {
+    Ok(Json(database.catalog(&account.0).await?))
 }
 
 async fn create(
     State(database): State<Arc<Database>>,
+    Extension(account): Extension<SessionAccount>,
     Json(project): Json<NewProject>,
 ) -> Result<StatusCode, HttpError> {
-    database.create_project(project).await?;
+    database.create_project(project, &account.0).await?;
     Ok(StatusCode::ACCEPTED)
 }
 
 async fn remove(
     State(database): State<Arc<Database>>,
+    Extension(account): Extension<SessionAccount>,
     Path(project): Path<String>,
 ) -> Result<(StatusCode, Json<Value>), HttpError> {
-    let stage = database.delete_project(&project).await?;
+    let stage = database.delete_project(&project, &account.0).await?;
     Ok((
         StatusCode::ACCEPTED,
         Json(json!({"id":project,"stage":stage})),
+    ))
+}
+
+#[derive(serde::Deserialize)]
+struct Member {
+    email: String,
+}
+
+impl Member {
+    fn address(&self) -> Result<String, AppError> {
+        email(&self.email).ok_or_else(|| AppError::BadRequest("Invalid email address".into()))
+    }
+}
+
+async fn members(
+    State(database): State<Arc<Database>>,
+    Extension(account): Extension<SessionAccount>,
+    Path(project): Path<String>,
+) -> Result<Json<Vec<String>>, HttpError> {
+    Ok(Json(
+        database
+            .project_members(&project, &account.0, MemberChange::List)
+            .await?,
+    ))
+}
+
+async fn add_member(
+    State(database): State<Arc<Database>>,
+    Extension(account): Extension<SessionAccount>,
+    Path(project): Path<String>,
+    Json(member): Json<Member>,
+) -> Result<Json<Vec<String>>, HttpError> {
+    Ok(Json(
+        database
+            .project_members(&project, &account.0, MemberChange::Add(&member.address()?))
+            .await?,
+    ))
+}
+
+async fn remove_member(
+    State(database): State<Arc<Database>>,
+    Extension(account): Extension<SessionAccount>,
+    Path(project): Path<String>,
+    Json(member): Json<Member>,
+) -> Result<Json<Vec<String>>, HttpError> {
+    Ok(Json(
+        database
+            .project_members(
+                &project,
+                &account.0,
+                MemberChange::Remove(&member.address()?),
+            )
+            .await?,
     ))
 }
 

@@ -10,7 +10,7 @@ const copy = (ko: boolean) => ({
   next: ko ? "새 비밀번호" : "New password",
   change: ko ? "비밀번호 변경" : "Change password",
   changeHelp: ko ? "비밀번호를 바꾸면 모든 기기에서 로그아웃됩니다." : "Changing your password signs you out on every device.",
-  length: ko ? "비밀번호는 UTF-8 기준 12~256바이트로 입력하세요." : "Use 12–256 UTF-8 bytes for the password.",
+  length: ko ? "비밀번호는 6자 이상, UTF-8 기준 256바이트 이하로 입력하세요." : "Use at least 6 characters and at most 256 UTF-8 bytes.",
   invalid: ko ? "이메일 또는 비밀번호를 확인하세요." : "Check your email or password.",
   wrongCurrent: ko ? "현재 비밀번호를 확인하세요." : "Check your current password.",
   limited: ko ? "시도 횟수가 많습니다. 잠시 후 다시 시도하세요." : "Too many attempts. Try again shortly.",
@@ -40,6 +40,7 @@ export function AuthGate({ ko, children }: {
 
   useEffect(() => {
     let request: AbortController | undefined;
+    let signedInEmail: string | undefined;
     async function checkSession() {
       request?.abort();
       const controller = new AbortController();
@@ -49,7 +50,17 @@ export function AuthGate({ ko, children }: {
         if (response.status === 401) setAccount(null);
         else if (!response.ok) throw new Error();
         else if (location.pathname === "/compact") location.reload();
-        else setAccount(await response.json() as Account);
+        else {
+          const next = await response.json() as Account;
+          if (controller.signal.aborted) return;
+          // A different tab can replace the session while this tab still holds project data.
+          if (signedInEmail && signedInEmail !== next.email) {
+            location.reload();
+            return;
+          }
+          signedInEmail = next.email;
+          setAccount(next);
+        }
       } catch {
         if (!controller.signal.aborted) {
           setAccount((current) => current === "loading" ? "error" : current);
@@ -150,8 +161,7 @@ export function AccountMenu({ email, ko }: { email: string; ko: boolean }) {
     const fields = new FormData(event.currentTarget);
     const currentPassword = String(fields.get("current"));
     const newPassword = String(fields.get("new"));
-    const length = new TextEncoder().encode(newPassword).length;
-    if (length < 12 || length > 256) {
+    if (Array.from(newPassword).length < 6 || new TextEncoder().encode(newPassword).length > 256) {
       setError(t.length);
       return;
     }
@@ -195,9 +205,12 @@ export function AccountMenu({ email, ko }: { email: string; ko: boolean }) {
         </label>
         <label className="grid gap-1.5 text-sm">
           {t.next}
-          <input name="new" type="password" autoComplete="new-password" maxLength={256} required className={inputStyle} />
+          <input name="new" type="password" autoComplete="new-password" maxLength={256} required className={inputStyle}
+            aria-describedby="password-length" aria-invalid={error === t.length} />
         </label>
-        {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+        <p id="password-length" role={error === t.length ? "alert" : undefined}
+          className={error === t.length ? "text-sm text-danger" : "text-xs text-muted"}>{t.length}</p>
+        {error && error !== t.length && <p role="alert" className="text-sm text-danger">{error}</p>}
         <div className="flex justify-end gap-2">
           <Button type="button" variant="outline" disabled={busy} onClick={() => dialog.current?.close()}>{t.cancel}</Button>
           <Button type="submit" disabled={busy}>{t.change}</Button>

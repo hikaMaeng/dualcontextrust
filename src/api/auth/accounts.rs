@@ -80,7 +80,7 @@ impl AuthnBackend for Accounts {
     }
 }
 
-pub(super) fn email(value: &str) -> Option<String> {
+pub(in crate::api) fn email(value: &str) -> Option<String> {
     let value = value.trim();
     let (local, domain) = value.split_once('@')?;
     if value.len() > 254
@@ -104,8 +104,11 @@ pub(super) fn valid_password_input(password: &str) -> bool {
     (1..=256).contains(&password.len()) && !password.contains(['\r', '\n', '\0'])
 }
 
+pub(super) const PASSWORD_REQUIREMENTS: &str =
+    "Use at least 6 characters and at most 256 UTF-8 bytes on one line";
+
 pub(super) fn valid_new_password(password: &str) -> bool {
-    password.len() >= 12 && valid_password_input(password)
+    valid_password_input(password) && password.chars().count() >= 6
 }
 
 pub(super) async fn make_hash(password: String) -> Result<String, Failure> {
@@ -149,17 +152,21 @@ pub(crate) async fn account_command(
             stdin().take(260).read_to_string(&mut password).await?;
             let password = password.trim_end_matches(['\r', '\n']);
             if !valid_new_password(password) {
-                return Err("Password must be 12 to 256 UTF-8 bytes on one line".into());
+                return Err(PASSWORD_REQUIREMENTS.into());
             }
             let hash = make_hash(password.to_owned()).await?;
-            pool.get()
-                .await?
-                .execute(
-                    "INSERT INTO dc_auth_users (email,password_hash) VALUES ($1,$2)
-                 ON CONFLICT (email) DO UPDATE SET password_hash=EXCLUDED.password_hash",
-                    &[&email, &hash],
-                )
+            let mut db = pool.get().await?;
+            let tx = db.transaction().await?;
+            tx.execute("SELECT pg_advisory_xact_lock(718472103)", &[])
                 .await?;
+            tx.execute(
+                "INSERT INTO dc_auth_users (email,password_hash) VALUES ($1,$2)
+                 ON CONFLICT (email) DO UPDATE SET password_hash=EXCLUDED.password_hash",
+                &[&email, &hash],
+            )
+            .await?;
+            crate::infra::database::assign_initial_projects(&*tx).await?;
+            tx.commit().await?;
         }
         "remove" => {
             let removed = pool
@@ -182,12 +189,22 @@ mod tests {
 
     #[test]
     fn accepts_short_stored_passwords_without_lowering_the_new_password_minimum() {
-        assert!(valid_password_input("short-key"));
-        assert!(!valid_new_password("short-key"));
-        assert!(valid_new_password("long-password"));
+        assert!(valid_password_input("short"));
+        assert!(!valid_new_password("short"));
+        assert!(valid_new_password("abcdef"));
         for invalid in ["", "\0", "password\nextra"] {
             assert!(!valid_password_input(invalid));
             assert!(!valid_new_password(invalid));
         }
+    }
+
+    #[test]
+    fn new_password_counts_unicode_characters_and_caps_utf8_bytes() {
+        assert!(!valid_new_password("가나다라마"));
+        assert!(valid_new_password("가나다라마바"));
+        assert!(!valid_new_password("abcd😀"));
+        assert!(valid_new_password("abcde😀"));
+        assert!(valid_new_password(&"😀".repeat(64)));
+        assert!(!valid_new_password(&"😀".repeat(65)));
     }
 }
