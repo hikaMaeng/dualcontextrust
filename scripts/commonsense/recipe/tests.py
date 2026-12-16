@@ -34,6 +34,17 @@ class Checks(unittest.TestCase):
         self.assertEqual(a["revision"],"b412ce7e2aa93925af516800747bebfef645526fce1b8bd04505edc5ceed5001")
         self.assertNotEqual(a["revision"],release.graph("my-next-edition")["revision"])
 
+    def test_portable_kit_includes_worker(self):
+        with TemporaryDirectory() as tmp, patch.object(build,"validate",return_value={"datasets":{}}):
+            folder=Path(tmp)/"edition"
+            folder.mkdir()
+            (folder/"recipe.json").write_bytes(b"{}")
+            build.pack(folder)
+            with ZipFile(folder.with_suffix(".zip")) as z:
+                names=set(z.namelist())
+                for filename in ("tests.py","worker.py","technology.py","release.py","build.py"):
+                    self.assertIn("scripts/commonsense/recipe/"+filename,names)
+
     def test_exclude_withdrawn_and_future(self):
         def file(d,y=False):
             return [{"upload_time":d,"upload_time_iso_8601":d+"T02:00:00Z",
