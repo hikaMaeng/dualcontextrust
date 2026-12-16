@@ -208,6 +208,8 @@ impl Runs<'_> {
             .pointer("/settings/revision")
             .and_then(Value::as_i64);
         let pinned = request.as_ref().map(|_| message.value.clone());
+        // Keep the executable job, but omit the shared history record for private integration queries.
+        let request = request.filter(|r| r["source"] != "integration");
         let fingerprint = invocation
             .map(|_| serde_json::to_vec(request.as_ref().unwrap_or(&message.value)))
             .transpose()?

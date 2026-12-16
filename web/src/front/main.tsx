@@ -6,6 +6,7 @@ import { AccountMenu, AuthGate } from "./features/auth";
 import { PlanView } from "./features/plan";
 import { ProceduresView } from "./features/procedures";
 import { ProjectCreate, ProjectDeleteStatus, ProjectNavigation, useProjectCatalog } from "./features/projects";
+import { IntegrationTokens } from "./features/projects/tokens";
 import { ProjectMembers } from "./features/projects/members";
 import { ResearchersView } from "./features/researchers";
 import { RouterView } from "./features/router";
@@ -148,13 +149,13 @@ function App({ email }: { email: string }) {
           <ProjectMembers project={entry} owner={email} t={t} />}
         {showProject && page === "try" && <TryView t={t} />}
         {showProject && page === "runs" && <RunsView t={t} />}
-        {showProject && project && page === "mcp" && <McpConnection project={project} />}
+        {showProject && project && page === "mcp" && <McpConnection project={project} owner={!!manageMembers} dedicated={!!entry?.integrationOnly} />}
       </main>
     </div>
   );
 }
 
-function McpConnection({ project }: { project: string }) {
+function McpConnection({ project, owner, dedicated }: { project: string; owner: boolean; dedicated: boolean }) {
   const [status, setStatus] = useState("");
   const ko = language === "ko";
   const tools = [
@@ -164,7 +165,8 @@ function McpConnection({ project }: { project: string }) {
   return (
     <section className="grid max-w-4xl gap-4">
       <h1 className="text-xl font-semibold">{ko ? "MCP 연결" : "MCP connection"}</h1>
-      {tools.map(([name, value]) => <div key={name} className="grid gap-3 rounded-lg border border-line bg-card p-4">
+      {owner && <IntegrationTokens key={project} project={project} dedicated={dedicated} t={t} />}
+      {tools.filter(([name]) => !dedicated || name !== "HTTP").map(([name, value]) => <div key={name} className="grid gap-3 rounded-lg border border-line bg-card p-4">
         <h2 className="text-sm font-semibold">{name}</h2>
         <code className="text-sm break-all text-muted">{value}</code>
         {name === "HTTP" && <p className="text-sm text-muted">

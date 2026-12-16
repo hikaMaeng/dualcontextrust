@@ -170,6 +170,7 @@ pub(super) async fn protect(
     machine: Router,
     protected: Router,
     public: Router,
+    integration: Router,
 ) -> Result<Router, Failure> {
     let policy = AuthPolicy::load()?;
     let accounts = Accounts {
@@ -197,6 +198,7 @@ pub(super) async fn protect(
         ))
         .merge(protected.route_layer(middleware::from_fn(session_access)))
         .merge(public)
+        .merge(integration)
         .route("/compact", get(compact))
         .merge(
             Router::new()
@@ -300,6 +302,20 @@ async fn session_access(
     mut request: Request,
     next: Next,
 ) -> Response {
+    if request
+        .headers()
+        .get_all(header::AUTHORIZATION)
+        .iter()
+        .any(|v| {
+            v.to_str().is_ok_and(|s| {
+                s.split_ascii_whitespace()
+                    .nth(1)
+                    .is_some_and(|v| v.starts_with("dci_"))
+            })
+        })
+    {
+        return unauthorized();
+    }
     let Some(user) = auth.user().await else {
         return unauthorized();
     };
@@ -340,6 +356,17 @@ async fn machine_access(
     next: Next,
 ) -> Response {
     if policy.bearer_matches(request.headers()) {
+        if let Some((_, project)) = params.iter().find(|(name, _)| *name == "project") {
+            let db = match auth.backend().pool.get().await {
+                Ok(db) => db,
+                Err(error) => return internal(error),
+            };
+            match db.query_opt("SELECT FROM dc_project_registry WHERE id=$1 AND state='ready' AND NOT integration_only", &[&project]).await {
+                Ok(Some(_)) => {},
+                Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+                Err(error) => return internal(error),
+            }
+        }
         return next.run(request).await;
     }
     session_access(auth, origin, params, request, next).await

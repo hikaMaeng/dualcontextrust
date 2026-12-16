@@ -263,7 +263,9 @@ pub trait GraphRunner: Send + Sync {
         _entry: &str,
         _message: Message,
     ) -> Result<String, AppError> {
-        Err(AppError::Unavailable("Additional run inputs are unavailable".into()))
+        Err(AppError::Unavailable(
+            "Additional run inputs are unavailable".into(),
+        ))
     }
 }
 
@@ -370,6 +372,21 @@ impl Service {
             };
         };
         let mut config = store.settings(project).await?;
+        if request.source == workspace::RunSource::Integration
+            && config.config.researchers.iter().any(|r| {
+                r.enabled
+                    && !matches!(
+                        r.kind,
+                        workspace::ResearcherKind::Documents
+                            | workspace::ResearcherKind::Pgvector
+                            | workspace::ResearcherKind::Hybrid
+                    )
+            })
+        {
+            return Err(AppError::BadRequest(
+                "Integration queries require local datasets".into(),
+            ));
+        }
         let published = if let Some(plans) = &self.plans {
             plans.active_plan(project).await?
         } else {

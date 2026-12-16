@@ -2,7 +2,7 @@ use super::{
     context::{self, Need, Passage, Retrieved, Scope},
     project_graph,
     workspace::{self, parallel, workflow},
-    Answer, Coverage, Query, Sources, WeakJudge,
+    Answer, Coverage, Sources, WeakJudge,
 };
 use async_trait::async_trait;
 use ruvent_graph::{
@@ -349,7 +349,8 @@ impl Executor for ContextExecutor {
                 )
             }
             implementation @ ("retrieve.v1" | "retrieve.v2") => {
-                let query: Query = input(inputs, "query")?;
+                let request: workspace::RunRequest = input(inputs, "query")?;
+                let query = request.query;
                 let documents = if implementation == "retrieve.v2" {
                     self.sources
                         .snapshot_for(&activation.project, &query.query)
@@ -359,7 +360,7 @@ impl Executor for ContextExecutor {
                 }
                 .map_err(|error| Error::Executor(error.to_string()))?;
                 let retrieved = tokio::task::spawn_blocking(move || {
-                    context::retrieve(Need::new(query), &documents)
+                    context::retrieve_for_source(Need::new(query), &documents, request.source)
                 })
                 .await
                 .map_err(|error| Error::Executor(error.to_string()))?;

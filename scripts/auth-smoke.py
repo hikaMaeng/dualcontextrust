@@ -114,6 +114,21 @@ def check_membership(owner, credentials, key):
     participant.call("POST", members, 404, target, origin=base)
     participant.call("DELETE", members, 404, target, origin=base)
     participant.call("DELETE", path, 404, origin=base)
+    tokens = f"/api/projects/{project}/integration-tokens"
+    status = f"/api/integrations/v1/projects/{project}/status"
+    grant = {"kind": "query", "name": "membership", "days": 1}
+    participant.call("POST", tokens, 403, grant, origin=base)
+    participant.call("GET", tokens, 403)
+    owner.call("POST", tokens, 403, {**grant, "kind": "manage"}, origin=base)
+    owner.call("POST", tokens, 403, grant)
+    issued = json.loads(owner.call("POST", tokens, 201, grant, origin=base))
+    assert issued["token"].encode() not in owner.call("GET", tokens, 200)
+    Client(base).call("GET", status, 200, bearer=issued["token"])
+    participant.call("DELETE", tokens + "/" + issued["id"], 404, origin=base)
+    owner.call("DELETE", tokens + "/" + issued["id"], 204, origin=base)
+    Client(base).call("GET", status, 401, bearer=issued["token"])
+    prior = json.loads(owner.call("POST", tokens, 201, grant, origin=base))["token"]
+    generation = json.loads(Client(base).call("GET", status, 200, bearer=prior))["generation"]
     assert json.loads(owner.call("GET", members, 200)) == [email]
     assert json.loads(owner.call("DELETE", members, 200, target, origin=base)) == []
     denied()
@@ -122,6 +137,9 @@ def check_membership(owner, credentials, key):
     create(participant)
     assert entries(participant)[project] and project not in entries(owner)
     assert json.loads(participant.call("GET", members, 200)) == []
+    Client(base).call("GET", status, 401, bearer=prior)
+    current = json.loads(participant.call("POST", tokens, 201, grant, origin=base))["token"]
+    assert json.loads(Client(base).call("GET", status, 200, bearer=current))["generation"] != generation
     remove(participant)
     participant.call("POST", "/api/auth/logout", 204, origin=base)
     print("project membership smoke passed")
@@ -133,6 +151,7 @@ def main():
     parser.add_argument("--project", default="default")
     parser.add_argument("--change-password", action="store_true", help="Use with a disposable test account")
     parser.add_argument("--members", action="store_true", help="Exercise sharing on a disposable project with a second account")
+    parser.add_argument("--bundles", action="store_true", help="Publish a test bundle in a new disposable integration project")
     args = parser.parse_args()
     base = args.origin.rstrip("/")
     email = os.environ["DC_AUTH_SMOKE_EMAIL"]
@@ -190,6 +209,10 @@ def main():
 
     if args.members:
         check_membership(current, login, key)
+
+    if args.bundles:
+        from probe_bundles import check_bundles
+        check_bundles(current)
 
     old_cookie = current.cookie
     current.call("POST", logout_path, 204, origin=base)

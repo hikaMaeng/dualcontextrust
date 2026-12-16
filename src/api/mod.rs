@@ -1,5 +1,7 @@
 mod auth;
+mod bundles;
 mod data_admin;
+mod integrations;
 mod mcp;
 mod project;
 mod project_graph;
@@ -47,7 +49,7 @@ pub async fn router(
                         ids.sort();
                         ids
                     } else {
-                        public_projects.project_ids()
+                        integrations::legacy_projects(&public_projects).await?
                     };
                     projects.sort_by_key(|project| project != &default_project);
                     Ok::<_, HttpError>(Json(projects))
@@ -63,7 +65,9 @@ pub async fn router(
         .route("/api/projects/{project}/mcp", post(mcp_request))
         .route("/projects/{project}/mcp", post(mcp_request))
         .with_state(app.clone());
+    let integration = integrations::routes(database.clone(), app.clone());
     let protected = Router::new()
+        .merge(integrations::tokens::routes(database.clone()))
         .merge(project::routes(database.clone()))
         .merge(project_graph::routes(
             database.clone(),
@@ -74,7 +78,7 @@ pub async fn router(
         .merge(run_admin::routes(database.clone(), app.clone()))
         .merge(workspace::routes(database.clone(), app));
     let public = web::routes().route("/health", get(|| async { Json(json!({"status": "ok"})) }));
-    auth::protect(&database, machine, protected, public).await
+    auth::protect(&database, machine, protected, public, integration).await
 }
 
 async fn put_document(

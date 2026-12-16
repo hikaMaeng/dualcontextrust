@@ -652,6 +652,7 @@ pub enum RunSource {
     Api,
     Web,
     Mcp,
+    Integration,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

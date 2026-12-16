@@ -29,3 +29,31 @@ CREATE OR REPLACE VIEW dc_project_access AS
     SELECT project, email, true AS is_owner FROM dc_project_owners WHERE email IS NOT NULL
     UNION ALL
     SELECT project, email, false FROM dc_project_members;
+
+ALTER TABLE dc_project_registry ADD COLUMN IF NOT EXISTS integration_only boolean NOT NULL DEFAULT false;
+ALTER TABLE dc_project_registry ADD COLUMN IF NOT EXISTS integration_generation uuid NOT NULL DEFAULT gen_random_uuid();
+ALTER TABLE dc_auth_users ADD COLUMN IF NOT EXISTS account_generation uuid NOT NULL DEFAULT gen_random_uuid();
+
+CREATE TABLE IF NOT EXISTS dc_integration_tokens (
+    id text PRIMARY KEY,
+    digest bytea NOT NULL,
+    name text NOT NULL,
+    project text NOT NULL REFERENCES dc_project_registry(id) ON DELETE CASCADE,
+    generation uuid NOT NULL,
+    issuer text NOT NULL REFERENCES dc_auth_users(email) ON DELETE CASCADE,
+    issuer_generation uuid NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('query','manage')),
+    expires_at timestamptz NOT NULL,
+    revoked_at timestamptz,
+    used_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS dc_integration_tokens_by_project ON dc_integration_tokens(project, generation);
+CREATE TABLE IF NOT EXISTS dc_integration_audit (
+    request_id text PRIMARY KEY,
+    token_id text NOT NULL,
+    project text NOT NULL,
+    operation text NOT NULL,
+    outcome int NOT NULL,
+    studio_run text,
+    created_at timestamptz NOT NULL DEFAULT now()
+);

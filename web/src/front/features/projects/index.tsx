@@ -2,7 +2,7 @@ import { ChevronDown, Folder, FolderOpen, Plus } from "lucide-react";
 import type { FormEvent, ReactNode } from "react";
 import { useState } from "react";
 import { Button } from "../../components/ui/button";
-import { Input } from "../../components/ui/input";
+import { Checkbox, Input } from "../../components/ui/input";
 import type { Texts } from "../../i18n";
 import { projectPath } from "../../lib/project-path";
 import { provisionProject } from "./catalog";
@@ -66,7 +66,7 @@ export function ProjectCreate({ t }: { t: Texts }) {
     setError(null);
     setPending(true);
     try {
-      await provisionProject(id, String(form.get("name")).trim());
+      await provisionProject(id, String(form.get("name")).trim(), form.has("integrationOnly"));
       window.location.assign(projectPath(id));
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : "";
@@ -84,6 +84,9 @@ export function ProjectCreate({ t }: { t: Texts }) {
         </label>
         <label className="grid gap-1 text-sm">{t[RSC.APP_PROJECTS_ID_LABEL]}
           <Input name="id" required maxLength={32} pattern="[a-z0-9]([a-z0-9\-]{0,30}[a-z0-9])?" disabled={pending} />
+        </label>
+        <label className="flex items-start gap-2 text-sm"><Checkbox className="mt-0.5" name="integrationOnly" disabled={pending} />
+          {t["app.tokens.dedicated"]}
         </label>
         <Button type="submit" disabled={pending} className="justify-self-start">{t[RSC.APP_PROJECTS_CREATE_BUTTON]}</Button>
         {pending && <p role="status" className="text-sm text-muted">{t[RSC.APP_PROJECTS_CREATE_PENDING_STATUS]}</p>}

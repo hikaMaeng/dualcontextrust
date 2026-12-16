@@ -169,6 +169,7 @@ async fn provision_project(
              {}
              GRANT USAGE ON SCHEMA public TO {name};
              GRANT SELECT, INSERT, UPDATE ON dc_documents, dc_runs, dc_entry_outbox TO {name};
+             GRANT SELECT, INSERT, UPDATE ON dc_integration_bundle TO {name};
              GRANT SELECT, INSERT, UPDATE ON dc_run_claims, dc_run_invocations TO {name};
              GRANT SELECT, INSERT, DELETE ON dc_run_artifacts TO {name};
              GRANT SELECT, INSERT ON dc_graph_revisions TO {name};

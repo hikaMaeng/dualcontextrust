@@ -191,6 +191,21 @@ pub(super) async fn upgrade_active_policy(db: &mut Client, project: &str) -> Res
     tx.commit().await.map_err(source_error)
 }
 
+/// Bundle data and its precompiled graph must become visible at the same commit.
+pub(crate) async fn install_bundle_graph(
+    tx: &Transaction<'_>,
+    project: &str,
+    graph: Option<&PublishedGraph>,
+    expected_generation: i64,
+) -> Result<(), AppError> {
+    let pointer = check_generation(tx, expected_generation).await?;
+    if let Some(graph) = graph {
+        store_revision(tx, project, graph).await?;
+    }
+    move_pointer(tx, pointer, graph.map(|g| g.revision.as_str())).await?;
+    Ok(())
+}
+
 async fn store_revision(tx: &Transaction<'_>, project: &str, graph: &PublishedGraph) -> Result<(), AppError> {
     graph.verify(project)?;
     let definition = serde_json::to_value(&graph.definition).map_err(source_error)?;

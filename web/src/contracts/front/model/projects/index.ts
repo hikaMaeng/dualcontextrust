@@ -1,7 +1,7 @@
 import { Emitter } from "../Emitter.js";
 
 export type ProjectDeletionStage = "queued" | "engine" | "database" | "storage" | "registry";
-export type Project = { id: string; name: string; isOwner: boolean; creating?: boolean } & (
+export type Project = { id: string; name: string; isOwner: boolean; integrationOnly?: boolean; creating?: boolean } & (
   { state: "inactive" | "starting" | "ready" | "failed" } |
   { state: "deleting" | "delete-failed"; deleteStage: ProjectDeletionStage }
 );

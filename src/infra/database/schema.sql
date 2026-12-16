@@ -7,6 +7,23 @@ CREATE TABLE IF NOT EXISTS dc_documents (
 );
 CREATE INDEX IF NOT EXISTS dc_documents_current ON dc_documents (id, sequence DESC);
 
+-- A candidate project is published once. A new preview replaces the draft, never a release.
+CREATE TABLE IF NOT EXISTS dc_integration_bundle (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    id text NOT NULL,
+    token_id text NOT NULL,
+    generation text NOT NULL,
+    digest text NOT NULL,
+    baseline jsonb NOT NULL,
+    payload jsonb NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    request_id text,
+    published_revision text,
+    published_at timestamptz,
+    CHECK ((published_at IS NULL) = (published_revision IS NULL)),
+    CHECK ((published_at IS NULL) = (request_id IS NULL))
+);
+
 CREATE TABLE IF NOT EXISTS dc_runs (
     id text PRIMARY KEY,
     snapshot jsonb NOT NULL,

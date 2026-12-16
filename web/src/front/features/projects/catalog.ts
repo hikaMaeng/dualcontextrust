@@ -8,9 +8,9 @@ export async function projectCatalog(signal?: AbortSignal): Promise<Project[]> {
   return response.json() as Promise<Project[]>;
 }
 
-export async function provisionProject(id: string, name: string) {
+export async function provisionProject(id: string, name: string, integrationOnly: boolean) {
   const response = await fetch("/api/project-catalog", {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, name })
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, name, integrationOnly })
   });
   if (!response.ok) throw new Error(response.status === 409 ? "exists" : response.status === 400 ? "invalid" : "failed");
   const limit = Date.now() + 5 * 60 * 1000;

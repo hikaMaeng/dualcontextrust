@@ -1,4 +1,4 @@
-use super::{Answer, Citation, Coverage, Document, Query};
+use super::{workspace::RunSource, Answer, Citation, Coverage, Document, Query};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, sync::OnceLock};
@@ -365,6 +365,14 @@ fn find_scopes(documents: &[Document]) -> Vec<Passage> {
 }
 
 pub(super) fn retrieve(need: Need, documents: &[Document]) -> Retrieved {
+    retrieve_for_source(need, documents, RunSource::Api)
+}
+
+pub(super) fn retrieve_for_source(
+    need: Need,
+    documents: &[Document],
+    source: RunSource,
+) -> Retrieved {
     let mut evidence = Vec::new();
     let mut scopes = if need.active {
         find_scopes(documents)
@@ -383,6 +391,15 @@ pub(super) fn retrieve(need: Need, documents: &[Document]) -> Retrieved {
         .first()
         .map_or(&need.explicit_versions, |scope| &scope.versions);
     for document in documents {
+        // An exact title can locate an integration document, but only its original
+        // text can satisfy the coverage check or supply a citation.
+        let title_match = source == RunSource::Integration
+            && document
+                .title
+                .trim()
+                .eq_ignore_ascii_case(need.query().trim());
+        let match_particles =
+            source == RunSource::Integration || document.id.starts_with("legacy.");
         let mut offset = 0;
         let mut previous_line = None;
         let mut heading = None;
@@ -414,15 +431,15 @@ pub(super) fn retrieve(need: Need, documents: &[Document]) -> Retrieved {
                 if let Some(heading) = &heading {
                     indexed.extend(concepts(&heading.text.to_lowercase()));
                 }
-                let score = need
+                let body_score = need
                     .terms
                     .iter()
                     .filter(|term| {
                         indexed.contains(*term)
-                            || document.id.starts_with("legacy.")
-                                && matches_korean_particle(term, &lowered)
+                            || match_particles && matches_korean_particle(term, &lowered)
                     })
                     .count();
+                let score = body_score + usize::from(title_match) * (need.terms.len() + 1);
                 let domain_matches = ["upload", "retention"]
                     .iter()
                     .all(|subject| !need.terms.contains(*subject) || indexed.contains(*subject));
@@ -653,7 +670,58 @@ fn finish(citations: Vec<Citation>, missing: Vec<String>) -> Answer {
 
 #[cfg(test)]
 mod korean_particle_tests {
-    use super::matches_korean_particle;
+    use super::*;
+
+    fn lookup(query: &str, source: RunSource) -> Answer {
+        let document = Document {
+            id: "guide-001".into(),
+            revision: "1".into(),
+            title: "주문 취소 규칙".into(),
+            text: "결제 후 24시간 안에는 주문을 취소할 수 있습니다.".into(),
+            origin: Some("docs/guide.md".into()),
+        };
+        let need = Need::new(Query {
+            query: query.into(),
+            effort: crate::domain::Effort::Light,
+            size: Some(crate::domain::Size::Small),
+        });
+        let found = retrieve_for_source(need, &[document], source);
+        pack(scope(found.need, found.scopes), found.evidence)
+    }
+
+    #[test]
+    fn integration_locates_titles_without_treating_metadata_as_a_verified_answer() {
+        let title = "주문 취소 규칙";
+        let answer = lookup(title, RunSource::Integration);
+        assert_eq!(answer.coverage, Coverage::Partial);
+        assert_eq!(answer.citations.len(), 1);
+        let citation = &answer.citations[0];
+        assert_eq!(citation.document_id, "guide-001");
+        assert_eq!(citation.revision, "1");
+        assert_eq!(
+            citation.text,
+            "결제 후 24시간 안에는 주문을 취소할 수 있습니다."
+        );
+        assert_eq!(citation.start_byte, 0);
+        assert_eq!(citation.end_byte, citation.text.len());
+        assert_eq!(lookup(title, RunSource::Mcp).coverage, Coverage::None);
+    }
+
+    #[test]
+    fn integration_matches_terms_with_particles_and_preserves_body_and_negative_matches() {
+        for query in ["주문", "결제 후 24시간"] {
+            assert_eq!(lookup(query, RunSource::Integration).coverage, Coverage::Ok);
+        }
+        assert_eq!(
+            lookup("결제 후 24시간", RunSource::Mcp).coverage,
+            Coverage::Ok
+        );
+        assert_eq!(lookup("주문", RunSource::Mcp).coverage, Coverage::None);
+        assert_eq!(
+            lookup("온도 측정", RunSource::Integration).coverage,
+            Coverage::None
+        );
+    }
 
     #[test]
     fn accepts_an_attached_particle_but_not_an_unrelated_suffix() {

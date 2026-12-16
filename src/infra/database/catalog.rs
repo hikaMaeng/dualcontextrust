@@ -27,6 +27,8 @@ const SCHEMA: &str = "
 
 #[derive(Deserialize)]
 pub struct NewProject {
+    #[serde(default, rename = "integrationOnly")]
+    pub integration_only: bool,
     pub id: String,
     pub name: String,
 }
@@ -37,6 +39,7 @@ pub struct ProjectEntry {
     pub id: String,
     pub name: String,
     pub is_owner: bool,
+    pub integration_only: bool,
     pub state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delete_stage: Option<String>,
@@ -49,7 +52,7 @@ impl Database {
         let db = self.control.get().await.map_err(source_error)?;
         let rows = db
             .query(
-                "SELECT id,name,state,delete_stage,is_owner FROM dc_project_registry
+                "SELECT id,name,state,delete_stage,is_owner,integration_only FROM dc_project_registry
              JOIN dc_project_access ON project=id
              WHERE email=$1 AND state <> 'deleted' ORDER BY lower(name),id",
                 &[&email],
@@ -71,6 +74,7 @@ impl Database {
                     id: row.get(0),
                     name: row.get(1),
                     is_owner: row.get(4),
+                    integration_only: row.get(5),
                     creating: state == "starting",
                     state,
                     delete_stage: row.get(3),
@@ -88,12 +92,13 @@ impl Database {
         let mut db = self.control.get().await.map_err(source_error)?;
         let tx = db.transaction().await.map_err(source_error)?;
         let count = tx.execute(
-            "INSERT INTO dc_project_registry(id,name,state) VALUES ($1,$2,'starting')
+            "INSERT INTO dc_project_registry(id,name,state,integration_only) VALUES ($1,$2,'starting',$4)
              ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, state='starting', migrated=false, managed=true,
+             integration_only=EXCLUDED.integration_only, integration_generation=gen_random_uuid(),
              changed_at=now(),error=NULL,delete_stage=NULL WHERE dc_project_registry.state='deleted' OR
              (dc_project_registry.state='failed' AND dc_project_registry.managed AND dc_project_registry.name=EXCLUDED.name
               AND EXISTS (SELECT FROM dc_project_owners WHERE project=$1 AND email=$3))",
-            &[&id,&name,&email],
+            &[&id,&name,&email,&project.integration_only],
         ).await.map_err(source_error)?;
         if count == 0 {
             return Err(AppError::Conflict("Project ID already exists".into()));
@@ -135,6 +140,8 @@ impl Database {
                 AppError::NotFound("Unknown project".into())
             });
         };
+        tx.execute("UPDATE dc_integration_tokens SET revoked_at=now() WHERE project=$1 AND revoked_at IS NULL", &[&project])
+            .await.map_err(source_error)?;
         tx.execute(
             "DELETE FROM dc_project_members WHERE project=$1",
             &[&project],
@@ -243,7 +250,9 @@ pub(super) async fn setup(admin: &Client, settings: &Settings) -> Result<(), Fai
         GRANT SELECT ON dc_project_access TO {role};
         GRANT SELECT,INSERT,DELETE ON dc_model_slots TO {role};
         GRANT SELECT,INSERT,UPDATE,DELETE ON dc_auth_users, dc_auth_sessions TO {role};
-        GRANT UPDATE(name,state,migrated,managed,changed_at,error,delete_stage) ON dc_project_registry TO {role};")).await?;
+        GRANT SELECT, INSERT, UPDATE(revoked_at,used_at) ON dc_integration_tokens TO {role};
+        GRANT INSERT ON dc_integration_audit TO {role};
+        GRANT UPDATE(name,state,migrated,managed,changed_at,error,delete_stage,integration_generation,integration_only) ON dc_project_registry TO {role};")).await?;
     for project in &settings.projects {
         let name = if project == "dualcontext" {
             "DualContext"
