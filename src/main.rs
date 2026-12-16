@@ -70,6 +70,7 @@ async fn main() -> Result<(), Failure> {
         refresh.abort();
         return Ok(());
     }
+    tokio::spawn(database.clone().run_templates());
     let (runner, publisher): (Arc<dyn GraphRunner>, _) = if command == "serve-inline-evaluation" {
         if env::var("DC_INLINE_EVALUATION").as_deref() != Ok("true") {
             return Err("Inline evaluation requires an isolated evaluation deployment".into());

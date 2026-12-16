@@ -1,4 +1,5 @@
 mod catalog;
+mod templates;
 pub(crate) mod model_budget;
 pub(crate) mod project_graph;
 mod provision;

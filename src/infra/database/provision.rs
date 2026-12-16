@@ -194,6 +194,21 @@ async fn provision_project(
             super::project_graph::SCHEMA,
         ))
         .await?;
+    if !migrated
+        && admin
+            .query_opt(
+                "SELECT FROM dc_template_jobs WHERE project=$1 AND stage<>'ready'",
+                &[&project],
+            )
+            .await?
+            .is_some()
+    {
+        database
+            .batch_execute(&format!(
+                "GRANT INSERT, UPDATE(body) ON dc_imported_documents TO {name}"
+            ))
+            .await?;
+    }
     if migrated {
         database.batch_execute(&format!(
             "BEGIN; {}
@@ -261,6 +276,9 @@ async fn drop_project(admin: &Client, project: &str, migrated: bool) -> Result<(
         .await?;
     admin
         .batch_execute(&format!("DROP ROLE IF EXISTS \"{role}\""))
+        .await?;
+    admin
+        .execute("DELETE FROM dc_template_jobs WHERE project=$1", &[&project])
         .await?;
     Ok(())
 }

@@ -8,11 +8,16 @@ export async function projectCatalog(signal?: AbortSignal): Promise<Project[]> {
   return response.json() as Promise<Project[]>;
 }
 
-export async function provisionProject(id: string, name: string, integrationOnly: boolean) {
-  const response = await fetch("/api/project-catalog", {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, name, integrationOnly })
-  });
+export async function provisionProject(id: string, name: string, integrationOnly: boolean, template?: string, file?: File) {
+  const data = { id, name, integrationOnly, template };
+  const response = file && template
+    ? await fetch("/api/project-catalog/import?" + new URLSearchParams({ id, name, integrationOnly: String(integrationOnly), template }),
+        { method: "POST", headers: { "content-type": "application/zip" }, body: file })
+    : await fetch("/api/project-catalog", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data)
+      });
   if (!response.ok) throw new Error(response.status === 409 ? "exists" : response.status === 400 ? "invalid" : "failed");
+  if (template) return;
   const limit = Date.now() + 5 * 60 * 1000;
   while (Date.now() < limit) {
     const project = (await projectCatalog()).find((entry) => entry.id === id);

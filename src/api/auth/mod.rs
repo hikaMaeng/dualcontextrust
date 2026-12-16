@@ -327,8 +327,9 @@ async fn session_access(
         match db
             .query_opt(
                 "SELECT FROM dc_project_access JOIN dc_project_registry ON project=id
-             WHERE project=$1 AND email=$2 AND state <> 'deleted'",
-                &[&project, &user.email],
+             WHERE project=$1 AND email=$2 AND state <> 'deleted'
+             AND ($3 OR NOT EXISTS (SELECT FROM dc_template_jobs j WHERE j.project=$1 AND j.stage<>'ready'))",
+                &[&project, &user.email, &request.uri().path().starts_with("/api/project-catalog/")],
             )
             .await
         {
@@ -361,7 +362,8 @@ async fn machine_access(
                 Ok(db) => db,
                 Err(error) => return internal(error),
             };
-            match db.query_opt("SELECT FROM dc_project_registry WHERE id=$1 AND state='ready' AND NOT integration_only", &[&project]).await {
+            match db.query_opt("SELECT FROM dc_project_registry WHERE id=$1 AND state='ready' AND NOT integration_only
+                AND NOT EXISTS (SELECT FROM dc_template_jobs j WHERE j.project=$1 AND j.stage<>'ready')", &[&project]).await {
                 Ok(Some(_)) => {},
                 Ok(None) => return StatusCode::NOT_FOUND.into_response(),
                 Err(error) => return internal(error),

@@ -9,6 +9,7 @@ import { provisionProject } from "./catalog";
 import { ProjectDeleteButton, ProjectDeleteStatus } from "./delete";
 import { RSC } from "./resource";
 import { useProjectCatalog } from "./use-catalog";
+import { TemplatePicker, TemplateStatus } from "./templates";
 
 export { ProjectDeleteStatus, useProjectCatalog };
 
@@ -16,7 +17,7 @@ export function ProjectNavigation({ active, children, t }: { active: string | nu
   const catalog = useProjectCatalog();
 
   return (
-    <section className="min-h-0 flex-1 overflow-auto">
+    <section>
       <Button asChild variant="outline" className="mb-3 w-full justify-start">
         <a href="/#new-project"><Plus aria-hidden="true" className="h-4 w-4" />{t[RSC.APP_PROJECTS_CREATE_BUTTON]}</a>
       </Button>
@@ -32,7 +33,7 @@ export function ProjectNavigation({ active, children, t }: { active: string | nu
             const blocked = busy || state === "delete-failed";
             const label = <>
               <Icon aria-hidden="true" className="h-4 w-4 shrink-0" />
-              <span className="min-w-0 flex-1 break-words">{name}<span className="block text-xs font-normal text-muted">
+              <span className="min-w-0 flex-1 wrap-anywhere">{name}<span className="block text-xs font-normal text-muted">
                 <bdi dir="ltr">{id}</bdi>{!project.isOwner && ` · ${t["app.members.participant"]}`}
               </span></span>
               {selected && !blocked && <ChevronDown aria-hidden="true" className="h-4 w-4 shrink-0" />}
@@ -43,10 +44,11 @@ export function ProjectNavigation({ active, children, t }: { active: string | nu
                 <div className={`flex items-center gap-0.5 rounded-md pe-1 ${selected ? "bg-canvas" : ""}`}>
                   {blocked ? <span className={`${style} opacity-60`} aria-disabled="true">{label}</span> :
                     <a href={projectPath(id)} aria-current={selected ? "location" : undefined} className={`${style} hover:text-fg`}>{label}</a>}
-                  {!busy && project.isOwner && <ProjectDeleteButton project={project} t={t} />}
+                  {!busy && project.isOwner && !(project.template && state === "starting") && <ProjectDeleteButton project={project} t={t} />}
                 </div>
                 <ProjectDeleteStatus project={project} requesting={requesting} requestFailed={catalog.requestFailed.has(id)} t={t} />
-                {selected && !blocked && <div className="ms-3 mt-1 border-s border-line ps-1">{children}</div>}
+                {!blocked && project.template && <TemplateStatus project={project} compact />}
+                {selected && !blocked && (!project.template || state === "ready") && <div className="ms-3 mt-1 border-s border-line ps-1">{children}</div>}
               </li>
             );
           })}
@@ -57,6 +59,7 @@ export function ProjectNavigation({ active, children, t }: { active: string | nu
 }
 
 export function ProjectCreate({ t }: { t: Texts }) {
+  const [template, setTemplate] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<RSC | null>(null);
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -66,7 +69,10 @@ export function ProjectCreate({ t }: { t: Texts }) {
     setError(null);
     setPending(true);
     try {
-      await provisionProject(id, String(form.get("name")).trim(), form.has("integrationOnly"));
+      const kind = template ? template + (form.has("textOnly") ? "-text" : "") : undefined;
+      const file = template === "archive" ? form.get("archive") : null;
+      if (template === "archive" && (!(file instanceof File) || !file.size || file.size > 16 * 1024 * 1024)) throw new Error("invalid");
+      await provisionProject(id, String(form.get("name")).trim(), form.has("integrationOnly"), kind, file instanceof File ? file : undefined);
       window.location.assign(projectPath(id));
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : "";
@@ -79,6 +85,7 @@ export function ProjectCreate({ t }: { t: Texts }) {
     <section className="max-w-lg rounded-lg border border-line bg-card p-6" id="new-project">
       <h1 className="mb-5 text-xl font-semibold">{t[RSC.APP_PROJECTS_CREATE_TITLE_TEXT]}</h1>
       <form className="grid gap-4" onSubmit={(event) => void submit(event)}>
+        <TemplatePicker value={template} onChange={setTemplate} disabled={pending} />
         <label className="grid gap-1 text-sm">{t[RSC.APP_PROJECTS_NAME_LABEL]}
           <Input name="name" required maxLength={80} disabled={pending} />
         </label>

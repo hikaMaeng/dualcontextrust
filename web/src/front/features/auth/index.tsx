@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { KeyRound, LogOut } from "lucide-react";
 import { Button } from "../../components/ui/button";
 
 const copy = (ko: boolean) => ({
@@ -136,7 +137,7 @@ function SignIn({ ko }: { ko: boolean }) {
   </>;
 }
 
-export function AccountMenu({ email, ko }: { email: string; ko: boolean }) {
+export function AccountSettings({ email, ko }: { email: string; ko: boolean }) {
   const t = copy(ko);
   const dialog = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false);
@@ -180,11 +181,20 @@ export function AccountMenu({ email, ko }: { email: string; ko: boolean }) {
     setBusy(false);
   }
 
-  return <div className="grid gap-2 border-t border-line pt-3">
-    <p className="break-all px-2 text-xs text-muted">{email}</p>
-    <Button size="sm" variant="ghost" onClick={() => dialog.current?.showModal()}>{t.change}</Button>
-    <Button size="sm" variant="ghost" disabled={busy} onClick={() => void logout()}>{t.logout}</Button>
-    {logoutError && <p role="alert" className="px-2 text-xs text-danger">{t.failed}</p>}
+  return <div className="grid max-w-lg gap-4 rounded-lg border border-line bg-card p-5">
+    <div>
+      <h2 className="text-sm text-muted">{t.email}</h2>
+      <p className="mt-1 wrap-anywhere font-medium"><bdi>{email}</bdi></p>
+    </div>
+    <div className="flex flex-wrap gap-2">
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => dialog.current?.showModal()}>
+        <KeyRound aria-hidden="true" className="size-4" />{t.change}
+      </Button>
+      <Button size="sm" variant="ghost" disabled={busy} onClick={() => void logout()}>
+        <LogOut aria-hidden="true" className="size-4" />{t.logout}
+      </Button>
+    </div>
+    {logoutError && <p role="alert" className="text-sm text-danger">{t.failed}</p>}
     <dialog
       ref={dialog}
       aria-labelledby="password-heading"

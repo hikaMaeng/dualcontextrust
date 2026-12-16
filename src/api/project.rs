@@ -7,7 +7,8 @@ use crate::{
     infra::database::{Database, MemberChange, NewProject, ProjectEntry},
 };
 use axum::{
-    extract::{Path, State},
+    body::Bytes,
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::StatusCode,
     routing::{delete, get},
     Extension, Json, Router,
@@ -18,6 +19,14 @@ use std::sync::Arc;
 pub(super) fn routes(database: Arc<Database>) -> Router {
     Router::new()
         .route("/api/project-catalog", get(list).post(create))
+        .route(
+            "/api/project-catalog/import",
+            axum::routing::post(import).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
+        .route(
+            "/api/project-catalog/{project}/template",
+            get(download).post(retry),
+        )
         .route("/api/project-catalog/{project}", delete(remove))
         .route(
             "/api/project-catalog/{project}/members",
@@ -39,7 +48,47 @@ async fn create(
     Extension(account): Extension<SessionAccount>,
     Json(project): Json<NewProject>,
 ) -> Result<StatusCode, HttpError> {
-    database.create_project(project, &account.0).await?;
+    database.create_project(project, &account.0, None).await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn import(
+    State(database): State<Arc<Database>>,
+    Extension(account): Extension<SessionAccount>,
+    Query(project): Query<NewProject>,
+    bytes: Bytes,
+) -> Result<StatusCode, HttpError> {
+    database
+        .create_project(project, &account.0, Some(&bytes))
+        .await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn download(
+    State(database): State<Arc<Database>>,
+    Extension(account): Extension<SessionAccount>,
+    Path(project): Path<String>,
+) -> Result<impl axum::response::IntoResponse, HttpError> {
+    let data = database.template_archive(&project, &account.0).await?;
+    Ok((
+        [
+            ("content-type", "application/zip"),
+            ("cache-control", "no-store"),
+            (
+                "content-disposition",
+                "attachment; filename=dualcontext-knowledge.zip",
+            ),
+        ],
+        data,
+    ))
+}
+
+async fn retry(
+    State(database): State<Arc<Database>>,
+    Extension(account): Extension<SessionAccount>,
+    Path(project): Path<String>,
+) -> Result<StatusCode, HttpError> {
+    database.retry_template(&project, &account.0).await?;
     Ok(StatusCode::ACCEPTED)
 }
 

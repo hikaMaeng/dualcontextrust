@@ -16,6 +16,14 @@ const SCHEMA: &str = "
         error text,
         changed_at timestamptz NOT NULL DEFAULT now()
     );
+    CREATE TABLE IF NOT EXISTS dc_template_jobs (
+        project text PRIMARY KEY REFERENCES dc_project_registry(id) ON DELETE CASCADE,
+        kind text NOT NULL,
+        stage text NOT NULL DEFAULT 'queued',
+        collected text,
+        payload bytea,
+        updated_at timestamptz NOT NULL DEFAULT now()
+    );
     CREATE TABLE IF NOT EXISTS dc_model_slots (
         id text PRIMARY KEY,
         model text NOT NULL,
@@ -27,6 +35,8 @@ const SCHEMA: &str = "
 
 #[derive(Deserialize)]
 pub struct NewProject {
+    #[serde(default)]
+    pub template: Option<String>,
     #[serde(default, rename = "integrationOnly")]
     pub integration_only: bool,
     pub id: String,
@@ -36,6 +46,12 @@ pub struct NewProject {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectEntry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub template_stage: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collected: Option<String>,
     pub id: String,
     pub name: String,
     pub is_owner: bool,
@@ -52,8 +68,8 @@ impl Database {
         let db = self.control.get().await.map_err(source_error)?;
         let rows = db
             .query(
-                "SELECT id,name,state,delete_stage,is_owner,integration_only FROM dc_project_registry
-             JOIN dc_project_access ON project=id
+                "SELECT id,name,state,delete_stage,is_owner,integration_only,j.kind,j.stage,j.collected FROM dc_project_registry
+             JOIN dc_project_access a ON a.project=id LEFT JOIN dc_template_jobs j ON j.project=id
              WHERE email=$1 AND state <> 'deleted' ORDER BY lower(name),id",
                 &[&email],
             )
@@ -69,8 +85,24 @@ impl Database {
         Ok(rows
             .into_iter()
             .map(|row| {
-                let state: String = row.get(2);
+                let mut state: String = row.get(2);
+                let template_stage: Option<String> = row.get(7);
+                if state == "ready" {
+                    if let Some(stage) = template_stage.as_deref() {
+                        if stage != "ready" {
+                            state = if stage.ends_with("-failed") {
+                                "failed"
+                            } else {
+                                "starting"
+                            }
+                            .into();
+                        }
+                    }
+                }
                 ProjectEntry {
+                    template: row.get(6),
+                    template_stage,
+                    collected: row.get(8),
                     id: row.get(0),
                     name: row.get(1),
                     is_owner: row.get(4),
@@ -83,7 +115,23 @@ impl Database {
             .collect())
     }
 
-    pub async fn create_project(&self, project: NewProject, email: &str) -> Result<(), AppError> {
+    pub async fn create_project(
+        &self,
+        project: NewProject,
+        email: &str,
+        archive: Option<&[u8]>,
+    ) -> Result<(), AppError> {
+        let kind = project.template.as_deref();
+        if !matches!(
+            kind,
+            None | Some("knowledge" | "knowledge-text" | "archive" | "archive-text")
+        ) || kind.is_some_and(|s| s.starts_with("archive")) != archive.is_some()
+            || archive.is_some_and(|data| !data.starts_with(b"PK\x03\x04"))
+        {
+            return Err(AppError::BadRequest(
+                "Invalid project template or archive".into(),
+            ));
+        }
         let id = project.id.trim();
         let name = project.name.trim();
         if !valid_slug(id) || name.is_empty() || name.chars().count() > 80 {
@@ -102,6 +150,17 @@ impl Database {
         ).await.map_err(source_error)?;
         if count == 0 {
             return Err(AppError::Conflict("Project ID already exists".into()));
+        }
+        tx.execute("DELETE FROM dc_template_jobs WHERE project=$1", &[&id])
+            .await
+            .map_err(source_error)?;
+        if let Some(kind) = kind {
+            tx.execute(
+                "INSERT INTO dc_template_jobs(project,kind,payload) VALUES ($1,$2,$3)",
+                &[&id, &kind, &archive],
+            )
+            .await
+            .map_err(source_error)?;
         }
         tx.execute("DELETE FROM dc_project_members WHERE project=$1", &[&id])
             .await
@@ -123,6 +182,7 @@ impl Database {
         let row = tx.query_opt(
             "UPDATE dc_project_registry SET state='deleting', delete_stage=COALESCE(delete_stage,'queued'), changed_at=now()
              WHERE id=$1 AND state NOT IN ('deleted','starting')
+               AND NOT EXISTS (SELECT FROM dc_template_jobs WHERE project=$1 AND stage<>'ready' AND stage NOT LIKE '%-failed')
              AND EXISTS (SELECT FROM dc_project_owners WHERE project=$1 AND email=$2) RETURNING delete_stage",
             &[&project,&email],
         ).await.map_err(source_error)?;
@@ -245,6 +305,7 @@ pub(super) async fn setup(admin: &Client, settings: &Settings) -> Result<(), Fai
     admin.batch_execute(&format!("GRANT CONNECT ON DATABASE postgres TO {role};
         GRANT USAGE ON SCHEMA public TO {role};
         GRANT SELECT,INSERT ON dc_project_registry TO {role};
+        GRANT SELECT,INSERT,UPDATE,DELETE ON dc_template_jobs TO {role};
         GRANT SELECT,INSERT,UPDATE ON dc_project_owners TO {role};
         GRANT SELECT,INSERT,DELETE ON dc_project_members TO {role};
         GRANT SELECT ON dc_project_access TO {role};

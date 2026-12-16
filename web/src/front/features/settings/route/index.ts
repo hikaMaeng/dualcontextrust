@@ -1,7 +1,5 @@
-/** 설정의 해시 경로: `#settings/ai-server`(기본), `#settings/huggingface`. 옛 주소 `#aiserver` 는 `#settings/ai-server` 로 보낸다. */
-export type SettingsTab = "ai-server" | "huggingface";
-
-export const settingsTabs: SettingsTab[] = ["ai-server", "huggingface"];
+export const settingsTabs = ["account", "ai-server", "huggingface"] as const;
+export type SettingsTab = typeof settingsTabs[number];
 
 export const settingsHash = (tab: SettingsTab): string => `#settings/${tab}`;
 

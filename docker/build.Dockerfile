@@ -23,3 +23,4 @@ FROM scratch
 COPY --from=build /dualcontextrust /
 COPY --from=build /ruvent-revision /
 COPY --from=workspace-ui /ui/dist /workspace-ui
+COPY scripts/commonsense /commonsense

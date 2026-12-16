@@ -72,6 +72,8 @@ ENV PATH=/opt/dualcontext/parsers/bin:$PATH
 
 COPY --from=artifact --chmod=755 /dualcontextrust /usr/local/bin/dualcontextrust
 COPY --from=artifact /workspace-ui /opt/dualcontext/workspace-ui
+COPY --from=artifact /commonsense /opt/dualcontext/commonsense
+RUN /usr/local/bin/python3.12 -B -c 'import requests, lxml, packaging'
 COPY --chmod=755 entrypoint.sh /usr/local/bin/dualcontextrust-entrypoint
 
 ARG RUVENT_GIT_REVISION

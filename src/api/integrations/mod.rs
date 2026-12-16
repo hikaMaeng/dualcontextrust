@@ -82,7 +82,8 @@ fn unavailable(e: impl std::fmt::Display) -> StatusCode {
 
 pub(super) async fn legacy_projects(db: &Database) -> Result<Vec<String>, HttpError> {
     let conn = db.control_pool().get().await.map_err(db_error)?;
-    let rows=conn.query("SELECT id FROM dc_project_registry WHERE state='ready' AND NOT integration_only ORDER BY id",&[]).await.map_err(db_error)?;
+    let rows=conn.query("SELECT id FROM dc_project_registry WHERE state='ready' AND NOT integration_only
+        AND NOT EXISTS (SELECT FROM dc_template_jobs j WHERE j.project=id AND j.stage<>'ready') ORDER BY id",&[]).await.map_err(db_error)?;
     let ids = db.project_ids();
     Ok(rows
         .into_iter()

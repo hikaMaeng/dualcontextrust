@@ -1,22 +1,22 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import ReactDOM from "react-dom/client";
-import { Activity, Cable, FlaskConical, GitBranch, History, ListChecks, Network, PenLine, Search, Settings, Users } from "lucide-react";
+import { Cable, FlaskConical, GitBranch, History, ListChecks, Network, PenLine, Search, Settings, SlidersHorizontal, Users } from "lucide-react";
 import { Button } from "./components/ui/button";
-import { AccountMenu, AuthGate } from "./features/auth";
+import { AuthGate } from "./features/auth";
 import { PlanView } from "./features/plan";
 import { ProceduresView } from "./features/procedures";
 import { ProjectCreate, ProjectDeleteStatus, ProjectNavigation, useProjectCatalog } from "./features/projects";
 import { IntegrationTokens } from "./features/projects/tokens";
 import { ProjectMembers } from "./features/projects/members";
+import { TemplateStatus } from "./features/projects/templates";
 import { ResearchersView } from "./features/researchers";
 import { RouterView } from "./features/router";
 import { RunsView } from "./features/runs";
 import { SettingsView } from "./features/settings";
-import { legacySettingsHash } from "./features/settings/route";
+import { legacySettingsHash, parseSettingsHash, settingsHash } from "./features/settings/route";
 import { TryView } from "./features/try";
 import { WritersView } from "./features/writers";
 import { direction, resolveLanguage, texts } from "./i18n";
-import { api } from "./lib/api";
 import { activeProject, projectPath } from "./lib/project-path";
 import { RSC } from "./resource";
 import "./styles.css";
@@ -32,7 +32,6 @@ document.documentElement.lang = language;
 document.documentElement.dir = direction(language);
 
 type Page = "researchers" | "procedures" | "router" | "plan" | "writers" | "settings" | "try" | "runs" | "mcp" | "members";
-type DatabaseStatus = { koreanConfig: boolean; koreanSample: string | null };
 
 const pages: { id: Page; label: string; icon: typeof Search }[] = [
   { id: "researchers", label: t[RSC.APP_NAV_RESEARCHERS_BUTTON], icon: Search },
@@ -40,7 +39,7 @@ const pages: { id: Page; label: string; icon: typeof Search }[] = [
   { id: "router", label: t[RSC.APP_NAV_ROUTER_BUTTON], icon: GitBranch },
   { id: "plan", label: t[RSC.APP_NAV_PLAN_BUTTON], icon: Network },
   { id: "writers", label: t[RSC.APP_NAV_WRITERS_BUTTON], icon: PenLine },
-  { id: "settings", label: t[RSC.APP_NAV_SETTINGS_BUTTON], icon: Settings },
+  { id: "settings", label: t[RSC.APP_NAV_SETTINGS_BUTTON], icon: SlidersHorizontal },
   { id: "members", label: t["app.members.title"], icon: Users },
   { id: "try", label: t[RSC.APP_NAV_TRY_BUTTON], icon: FlaskConical },
   { id: "runs", label: t[RSC.APP_NAV_RUNS_BUTTON], icon: History },
@@ -49,59 +48,42 @@ const pages: { id: Page; label: string; icon: typeof Search }[] = [
 
 // `#runs/227` 처럼 화면 안의 하위 경로가 붙은 해시도 첫 마디로 화면을 정한다(하위 경로는 그 화면이 해석한다).
 // 옛 주소(`#aiserver`)는 기록을 남기지 않고 새 주소로 바꾼 뒤 읽는다.
-const fromHash = (): Page => {
+const readHash = () => {
   const moved = legacySettingsHash(window.location.hash);
   if (moved) window.history.replaceState(null, "", moved);
-  return pages.find((entry) => entry.id === window.location.hash.slice(1).split("/")[0])?.id ?? "researchers";
+  return window.location.hash;
 };
-
-function RuntimeStatus({ project }: { project: string | null }) {
-  const [status, setStatus] = useState<DatabaseStatus | "error" | null>(null);
-  useEffect(() => {
-    if (!project) return;
-    let active = true;
-    void api<DatabaseStatus>("/status").then((result) => { if (active) setStatus(result); })
-      .catch(() => { if (active) setStatus("error"); });
-    return () => { active = false; };
-  }, [project]);
-  return (
-    <div className="mt-auto grid gap-2 px-1">
-      <p role="status" data-testid="service-state" className="text-xs leading-5 text-muted">
-        {status === "error" || (status && !status.koreanConfig)
-          ? t[RSC.APP_RUNTIME_ERROR_ALERT]
-          : status
-            ? `${t[RSC.APP_RUNTIME_READY_STATUS]} ${status.koreanSample ?? ""}`
-            : ""}
-      </p>
-      <Button asChild variant="outline" size="sm">
-        <a href={project ? `${projectPath(project)}/health` : "/health"}>
-          <Activity aria-hidden="true" className="h-4 w-4" />
-          {t[RSC.APP_SHELL_HEALTH_BUTTON]}
-        </a>
-      </Button>
-    </div>
-  );
-}
 
 function App({ email }: { email: string }) {
   const project = activeProject();
-  const [page, setPage] = useState<Page>(fromHash);
+  const [hash, setHash] = useState(readHash);
+  const [section] = hash.slice(1).split("/");
+  const page = pages.find((entry) => entry.id === section)?.id ?? "researchers";
+  const settingsTab = page === "settings" ? parseSettingsHash(hash) : null;
+  const account = settingsTab === "account";
+  const main = useRef<HTMLElement>(null);
   const catalog = useProjectCatalog();
   const entry = catalog.projects?.find((item) => item.id === project);
   const requesting = project !== null && catalog.requesting.has(project);
   const blocked = entry && (requesting || entry.state === "deleting" || entry.state === "delete-failed");
   const missing = Boolean(project && catalog.projects && !entry && !requesting);
-  const showProject = Boolean(entry && !blocked);
+  const preparing = Boolean(entry?.template && entry.state !== "ready");
+  const showProject = Boolean(entry && !blocked && !preparing);
   const manageMembers = entry?.isOwner && entry.state === "ready";
 
+  function scrollToContent(event: React.MouseEvent<HTMLAnchorElement>) {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    main.current?.scrollIntoView();
+  }
+
   useEffect(() => {
-    const onHash = () => setPage(fromHash());
+    const onHash = () => setHash(readHash());
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
   useEffect(() => {
-    if (!compactRoute && /^#(?:researchers|procedures|routing|plan|writers|settings|try|runs|mcp)(?:\/.*)?$/.test(oldHash)) {
+    if (!compactRoute && oldHash !== settingsHash("account") && /^#(?:researchers|procedures|routing|plan|writers|settings|try|runs|mcp)(?:\/.*)?$/.test(oldHash)) {
       void fetch("/api/projects").then((response) => response.ok ? response.json() as Promise<string[]> : [])
         .then(([project]) => {
           if (project) window.location.replace(`${projectPath(project)}${oldHash.replace(/^#routing/, "#router")}`);
@@ -117,25 +99,32 @@ function App({ email }: { email: string }) {
 
   return (
     <div className="workspace-shell flex min-h-screen bg-canvas text-fg">
-      <aside className="workspace-sidebar sticky top-0 flex h-screen w-60 shrink-0 flex-col gap-4 overflow-y-auto border-e border-line bg-sidebar p-3">
-        <a className="px-2 pt-1 text-base font-semibold" href="/">DualContext <span className="ms-1 text-xs font-normal text-muted">Rust</span></a>
+      <aside className="workspace-sidebar flex w-60 shrink-0 flex-col gap-2 border-e border-line bg-sidebar p-3">
+        <div className="flex items-center justify-between">
+          <a className="px-2 text-base font-semibold" href="/">DualContext <span className="ms-1 text-xs font-normal text-muted">Rust</span></a>
+          <Button asChild variant="ghost" size="sm" className="size-9 justify-center px-0">
+            <a href={settingsHash("account")} aria-label={t[RSC.APP_SHELL_ACCOUNT_LABEL]} title={t[RSC.APP_SHELL_ACCOUNT_LABEL]}
+              aria-current={account ? "page" : undefined} onClick={scrollToContent}>
+              <Settings aria-hidden="true" className="size-[18px]" />
+            </a>
+          </Button>
+        </div>
         <ProjectNavigation active={project} t={t}>
           <nav aria-label={t[RSC.APP_SHELL_NAV_PRIMARY_LABEL]} className="grid gap-1">
             {pages.filter(({ id }) => id !== "members" || manageMembers).map(({ id, label, icon: Icon }) => (
               <Button key={id} asChild variant="ghost" size="sm" className="justify-start">
-                <a href={`#${id}`} aria-current={page === id ? "page" : undefined}>
+                <a href={`#${id}`} aria-current={!account && page === id ? "page" : undefined} onClick={scrollToContent}>
                   <Icon aria-hidden="true" className="h-4 w-4" />{label}
                 </a>
               </Button>
             ))}
           </nav>
         </ProjectNavigation>
-        {(!project || showProject) && <RuntimeStatus project={project} />}
-        <AccountMenu email={email} ko={language === "ko"} />
       </aside>
-      <main className="workspace-main min-w-0 flex-1 p-8">
-        {!project && <ProjectCreate t={t} />}
-        {entry && blocked && <section className="rounded-lg border border-line bg-card p-5">
+      <main ref={main} className="workspace-main min-w-0 flex-1 p-8">
+        {!project && !account && <ProjectCreate t={t} />}
+        {entry && preparing && !blocked && !account && <TemplateStatus project={entry} />}
+        {entry && blocked && !account && <section className="rounded-lg border border-line bg-card p-5">
           <h1 className="mb-2 text-xl font-semibold">{entry.name}</h1>
           <ProjectDeleteStatus project={entry} requesting={requesting} live={false} t={t} />
         </section>}
@@ -144,7 +133,8 @@ function App({ email }: { email: string }) {
         {showProject && page === "router" && <RouterView t={t} />}
         {showProject && page === "plan" && <PlanView t={t} />}
         {showProject && page === "writers" && <WritersView t={t} />}
-        {showProject && page === "settings" && <SettingsView t={t} />}
+        {settingsTab && (showProject || account) &&
+          <SettingsView t={t} tab={settingsTab} showProject={showProject} email={email} ko={language === "ko"} />}
         {showProject && manageMembers && page === "members" &&
           <ProjectMembers project={entry} owner={email} t={t} />}
         {showProject && page === "try" && <TryView t={t} />}
