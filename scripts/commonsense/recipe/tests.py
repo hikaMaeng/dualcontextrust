@@ -12,6 +12,8 @@ import changes
 import release
 import technology
 import worker
+import refresh
+from unittest.mock import Mock
 
 NOW=datetime(2027,1,3,12,tzinfo=timezone.utc)
 DAY="2027-01-03"
@@ -42,7 +44,7 @@ class Checks(unittest.TestCase):
             build.pack(folder)
             with ZipFile(folder.with_suffix(".zip")) as z:
                 names=set(z.namelist())
-                for filename in ("tests.py","worker.py","technology.py","release.py","build.py"):
+                for filename in ("tests.py","worker.py","refresh.py","technology.py","release.py","build.py"):
                     self.assertIn("scripts/commonsense/recipe/"+filename,names)
 
     def test_exclude_withdrawn_and_future(self):
@@ -73,6 +75,69 @@ class Checks(unittest.TestCase):
         result=list(changes.compare([], [row("rbrted","1일 80.60 / 2일 97.00"),row("rwtcd","1일 78.22")],DAY))
         self.assertEqual(result[0]["day"],"2027-01-01")
         self.assertIn("2.38",result[0]["text"])
+
+    def test_same_day_order(self):
+        with TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            earlier=folder/"old"
+            earlier.mkdir()
+            def stamp(path,when):
+                (path/"health.json").write_bytes(release.encode({"collected_at":when}))
+            stamp(earlier,"2027-01-03T12:00:00+09:00")
+            stamp(folder,"2027-01-03T03:10:00Z")
+            m=dict(asof=DAY)
+            self.assertFalse(refresh.older(earlier,m,folder,m))
+            self.assertTrue(refresh.older(folder,m,earlier,m))
+            self.assertTrue(refresh.older(earlier,m,folder,dict(asof="2027-01-02")))
+
+    def test_reuse_or_resume(self):
+        p=Mock()
+        current=dict(id=12,active=71,sha256="old")
+        self.assertEqual(refresh.stage(p,None,"news",dict(sha256="old"),current,"job"),71)
+        p.run.assert_not_called()
+        p.run.return_value="82"
+        self.assertEqual(refresh.stage(p,None,"news",dict(sha256="new"),current,"job"),82)
+        p.run.assert_called_once()
+
+    def test_copy_only_generated_fields(self):
+        meta=dict(group="IT",name="cloud",keywords=["AI"],start="2026-12-01",end="2026-12-16",hits=4)
+        old=dict(groups={"IT":1},datasets={"k":meta})
+        new=dict(groups={"IT":1},datasets={"k":dict(meta,end=DAY,keywords=["ML"])})
+        bound={"k":dict(id=12,name="cloud")}
+        config=release.config_for({"ai":{"custom":True}},old,{"cloud":bound["k"]})
+        current=config["researchers"][0]
+        current.update(enabled=False,keywords=["personal"])
+        current["config"]["topK"]=8
+        refresh.merge(config,old,new,bound)
+        self.assertFalse(current["enabled"])
+        self.assertEqual(current["config"]["topK"],8)
+        self.assertEqual(current["keywords"],["personal"])
+        self.assertIn(DAY,current["description"])
+        self.assertEqual(config["ai"],{"custom":True})
+        self.assertEqual(config["researchers"][1]["type"],"documents")
+        with self.assertRaises(refresh.Conflict):
+            refresh.merge(config,old,dict(new,datasets={}),bound)
+
+    def test_refuse_changed_upload(self):
+        p=Mock()
+        p.run.return_value=json.dumps({"news":{"status":"ready","sha256":"manual"}})
+        with self.assertRaises(refresh.Conflict):
+            refresh.bindings(p,{"k":{"name":"news","sha256":"original"}},{})
+
+    def test_recover_project_commit(self):
+        p=Mock()
+        with TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            previous=folder/"previous"
+            previous.mkdir()
+            (previous/"edition.zip").write_bytes(b"old")
+            (folder/"edition.zip").write_bytes(b"new")
+            p.run.return_value=release.digest(b"new")
+            refresh.publish(p,previous/"input",{},folder/"input",{},False)
+            p.run.assert_called_once()
+            p.run.return_value=release.digest(b"another")
+            with self.assertRaises(refresh.Conflict):
+                refresh.publish(p,previous/"input",{},folder/"input",{},True)
 
     def test_archive_paths(self):
         with TemporaryDirectory() as d:

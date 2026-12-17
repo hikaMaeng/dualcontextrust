@@ -9,7 +9,7 @@ import { provisionProject } from "./catalog";
 import { ProjectDeleteButton, ProjectDeleteStatus } from "./delete";
 import { RSC } from "./resource";
 import { useProjectCatalog } from "./use-catalog";
-import { TemplatePicker, TemplateStatus } from "./templates";
+import { TemplatePicker, TemplateStatus, refreshing } from "./templates";
 
 export { ProjectDeleteStatus, useProjectCatalog };
 
@@ -44,7 +44,7 @@ export function ProjectNavigation({ active, children, t }: { active: string | nu
                 <div className={`flex items-center gap-0.5 rounded-md pe-1 ${selected ? "bg-canvas" : ""}`}>
                   {blocked ? <span className={`${style} opacity-60`} aria-disabled="true">{label}</span> :
                     <a href={projectPath(id)} aria-current={selected ? "location" : undefined} className={`${style} hover:text-fg`}>{label}</a>}
-                  {!busy && project.isOwner && !(project.template && state === "starting") && <ProjectDeleteButton project={project} t={t} />}
+                  {!busy && !refreshing(project) && project.isOwner && !(project.template && state === "starting") && <ProjectDeleteButton project={project} t={t} />}
                 </div>
                 <ProjectDeleteStatus project={project} requesting={requesting} requestFailed={catalog.requestFailed.has(id)} t={t} />
                 {!blocked && project.template && <TemplateStatus project={project} compact />}

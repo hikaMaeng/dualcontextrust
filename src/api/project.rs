@@ -27,6 +27,10 @@ pub(super) fn routes(database: Arc<Database>) -> Router {
             "/api/project-catalog/{project}/template",
             get(download).post(retry),
         )
+        .route(
+            "/api/project-catalog/{project}/template/refresh",
+            axum::routing::post(refresh).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
         .route("/api/project-catalog/{project}", delete(remove))
         .route(
             "/api/project-catalog/{project}/members",
@@ -89,6 +93,24 @@ async fn retry(
     Path(project): Path<String>,
 ) -> Result<StatusCode, HttpError> {
     database.retry_template(&project, &account.0).await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+#[derive(serde::Deserialize)]
+struct Refresh {
+    source: String,
+}
+
+async fn refresh(
+    State(database): State<Arc<Database>>,
+    Extension(account): Extension<SessionAccount>,
+    Path(project): Path<String>,
+    Query(request): Query<Refresh>,
+    bytes: Bytes,
+) -> Result<StatusCode, HttpError> {
+    database
+        .refresh_template(&project, &account.0, &request.source, &bytes)
+        .await?;
     Ok(StatusCode::ACCEPTED)
 }
 

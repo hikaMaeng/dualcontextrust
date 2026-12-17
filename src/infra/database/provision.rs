@@ -196,16 +196,16 @@ async fn provision_project(
         .await?;
     if !migrated
         && admin
-            .query_opt(
-                "SELECT FROM dc_template_jobs WHERE project=$1 AND stage<>'ready'",
-                &[&project],
-            )
+            .query_opt("SELECT FROM dc_template_jobs WHERE project=$1", &[&project])
             .await?
             .is_some()
     {
         database
             .batch_execute(&format!(
-                "GRANT INSERT, UPDATE(body) ON dc_imported_documents TO {name}"
+                "CREATE TABLE IF NOT EXISTS dc_template_publication (
+                  id integer PRIMARY KEY CHECK (id=1), digest text NOT NULL, collected text NOT NULL);
+                 GRANT SELECT, INSERT, UPDATE ON dc_template_publication TO {name};
+                 GRANT INSERT, DELETE, UPDATE(body) ON dc_imported_documents TO {name}"
             ))
             .await?;
     }

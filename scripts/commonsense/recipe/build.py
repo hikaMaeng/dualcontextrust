@@ -305,7 +305,7 @@ def pack(output):
     bundle=output.with_suffix(".zip")
     sources=[PARENT/name for name in ("collect.py","indicators.py","install.py","probe.py","practice.tsv","current.tsv","topics.txt")]
     sources.extend(PARENT/"news"/name for name in ("edition.py","fetch.py","international.py","markets.py","briefs.py"))
-    sources.extend(HERE/name for name in ("build.py","release.py","technology.py","changes.py","check.py","worker.py",
+    sources.extend(HERE/name for name in ("build.py","release.py","technology.py","changes.py","check.py","worker.py","refresh.py",
                   "graph-template.json","README.md","requirements.txt","tests.py"))
     sources.extend(sorted((HERE/"reviewed").glob("*.jsonl")))
     with ZipFile(bundle,"x",ZIP_DEFLATED) as archive:

@@ -46,7 +46,7 @@ def unpack(root):
             seen.add(name)
             (folder/name).write_bytes(z.read(m))
     manifest=release.validate(folder)
-    if date.fromisoformat(manifest["asof"])>date.today():
+    if date.fromisoformat(manifest["asof"]).isoformat()!=manifest["asof"] or date.fromisoformat(manifest["asof"])>date.today():
         raise ValueError("Future snapshot")
     if len(manifest["datasets"])>90 or manifest["rows"]>30000:
         raise ValueError("Size limit")
@@ -105,14 +105,31 @@ class Scoped(install.Project):
 CHAT=os.environ.get("DC_TEMPLATE_CHAT_MODEL","qwen38-27b")
 
 
-def install_bound(root,slug,kind):
+def install_bound(root,slug,kind,refresh=False):
     try:
         folder,manifest=unpack(root)
+        if refresh:
+            previous,old=unpack(root/"previous")
+            from refresh import older
+            if older(previous,old,folder,manifest):
+                raise SystemExit(4)
     except Exception as error:
         print("Template validation:",type(error).__name__,file=sys.stderr)
         raise SystemExit(3) from None
     p=Scoped(slug)
     install.GATEWAY=os.environ.get("DC_TEMPLATE_GATEWAY",install.GATEWAY)
+    if refresh:
+        from refresh import publish, Conflict
+        (root/"asof").write_text(manifest["asof"],encoding="utf8")
+        try:
+            publish(p,previous,old,folder,manifest,kind.endswith("-text"))
+        except subprocess.CalledProcessError as error:
+            if b"template conflict" in error.stderr:
+                raise SystemExit(5) from None
+            raise
+        except Conflict:
+            raise SystemExit(5) from None
+        return
     graph=release.graph(slug)
     (folder/"graph.json").write_bytes(release.encode(graph))
     rev=p.run("SELECT revision FROM dc_workspace WHERE id=1")
@@ -131,7 +148,7 @@ if __name__=="__main__":
     action,directory,project,kind=sys.argv[1:]
     if action=="collect":
         collect(Path(directory))
-    elif action=="install":
-        install_bound(Path(directory),project,kind)
+    elif action in ("install","refresh"):
+        install_bound(Path(directory),project,kind,action=="refresh")
     else:
         raise ValueError("Unsupported action")

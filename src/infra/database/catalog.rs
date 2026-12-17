@@ -24,6 +24,10 @@ const SCHEMA: &str = "
         payload bytea,
         updated_at timestamptz NOT NULL DEFAULT now()
     );
+    ALTER TABLE dc_template_jobs ADD COLUMN IF NOT EXISTS refresh_stage text;
+    ALTER TABLE dc_template_jobs ADD COLUMN IF NOT EXISTS refresh_source text;
+    ALTER TABLE dc_template_jobs ADD COLUMN IF NOT EXISTS pending bytea;
+    ALTER TABLE dc_template_jobs ADD COLUMN IF NOT EXISTS refreshed_at timestamptz;
     CREATE TABLE IF NOT EXISTS dc_model_slots (
         id text PRIMARY KEY,
         model text NOT NULL,
@@ -52,6 +56,10 @@ pub struct ProjectEntry {
     pub template_stage: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collected: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh_stage: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refreshed_at: Option<String>,
     pub id: String,
     pub name: String,
     pub is_owner: bool,
@@ -68,7 +76,7 @@ impl Database {
         let db = self.control.get().await.map_err(source_error)?;
         let rows = db
             .query(
-                "SELECT id,name,state,delete_stage,is_owner,integration_only,j.kind,j.stage,j.collected FROM dc_project_registry
+                "SELECT id,name,state,delete_stage,is_owner,integration_only,j.kind,j.stage,j.collected,j.refresh_stage, to_char(j.refreshed_at AT TIME ZONE 'Asia/Seoul','YYYY-MM-DD HH24:MI:SS') FROM dc_project_registry
              JOIN dc_project_access a ON a.project=id LEFT JOIN dc_template_jobs j ON j.project=id
              WHERE email=$1 AND state <> 'deleted' ORDER BY lower(name),id",
                 &[&email],
@@ -103,6 +111,8 @@ impl Database {
                     template: row.get(6),
                     template_stage,
                     collected: row.get(8),
+                    refresh_stage: row.get(9),
+                    refreshed_at: row.get(10),
                     id: row.get(0),
                     name: row.get(1),
                     is_owner: row.get(4),
@@ -179,23 +189,33 @@ impl Database {
     pub async fn delete_project(&self, project: &str, email: &str) -> Result<String, AppError> {
         let mut db = self.control.get().await.map_err(source_error)?;
         let tx = db.transaction().await.map_err(source_error)?;
+        // Take the same lock as refresh_template before reading its queue state.
+        tx.query_opt(
+            "SELECT id FROM dc_project_registry WHERE id=$1 FOR UPDATE",
+            &[&project],
+        )
+        .await
+        .map_err(source_error)?;
         let row = tx.query_opt(
             "UPDATE dc_project_registry SET state='deleting', delete_stage=COALESCE(delete_stage,'queued'), changed_at=now()
              WHERE id=$1 AND state NOT IN ('deleted','starting')
-               AND NOT EXISTS (SELECT FROM dc_template_jobs WHERE project=$1 AND stage<>'ready' AND stage NOT LIKE '%-failed')
+               AND NOT EXISTS (SELECT FROM dc_template_jobs WHERE project=$1 AND
+               ((stage<>'ready' AND stage NOT LIKE '%-failed') OR refresh_stage IN ('queued','collecting','indexing')))
              AND EXISTS (SELECT FROM dc_project_owners WHERE project=$1 AND email=$2) RETURNING delete_stage",
             &[&project,&email],
         ).await.map_err(source_error)?;
         let Some(row) = row else {
             let starting = tx
                 .query_opt(
-                    "SELECT 1 FROM dc_project_registry WHERE id=$1 AND state='starting'",
+                    "SELECT 1 FROM dc_project_registry WHERE id=$1 AND (state='starting'
+                    OR EXISTS (SELECT FROM dc_template_jobs WHERE project=$1 AND
+                    refresh_stage IN ('queued','collecting','indexing')))",
                     &[&project],
                 )
                 .await
                 .map_err(source_error)?;
             return Err(if starting.is_some() {
-                AppError::Conflict("Project is still starting".into())
+                AppError::Conflict("Project is still starting or updating".into())
             } else {
                 AppError::NotFound("Unknown project".into())
             });

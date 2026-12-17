@@ -86,7 +86,8 @@ class Project:
             raise RuntimeError("Refusing to change a published or edited project")
         return config
 
-    def index(self, folder, catalog):
+    @staticmethod
+    def records(folder, catalog, full=False):
         records = []
         for key in catalog:
             path = folder / (key + ".jsonl")
@@ -95,11 +96,15 @@ class Project:
                 title = row["title"]
                 # The legacy citation reader ranks complete sentences of up to 1024 bytes.
                 text = row["text"]
-                if key not in EXTRA:
+                if not full and key not in EXTRA:
                     text = re.split(r"(?<=[.!?])\s+", text, maxsplit=1)[0]
                 records.append(dict(id=f"legacy.commonsense.{key}.{n:04}", revision=hashlib.sha256(
                     line.encode("utf8")).hexdigest()[:16], title=title, origin=row["url"],
                     body=title + " · " + text + "\n[" + row["asof"] + " · " + row["credit"] + "]"))
+        return records
+
+    def index(self, folder, catalog):
+        records = self.records(folder, catalog)
         self.run(f"""BEGIN;
           INSERT INTO dc_imported_documents(id,revision,title,body,origin)
           SELECT * FROM jsonb_to_recordset({obj(records)})

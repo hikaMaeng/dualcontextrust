@@ -598,6 +598,11 @@ async fn activate(
     if changed == 0 {
         return Ok(());
     }
+    // Refresh builds remain private until the whole edition can be published together.
+    if build.snapshot["templateRefresh"].is_string() {
+        tx.commit().await?;
+        return Ok(());
+    }
     let active: Option<i32> = dataset.get(0);
     tx.execute("UPDATE datasets SET active_build_id=$2,previous_build_id=$3,license=COALESCE($4,license),updated_at=now() WHERE id=$1",
         &[&build.dataset,&build.id,&active,&license]).await?;
