@@ -1385,8 +1385,8 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "ruvent"
-version = "0.2.0"
-source = "git+https://github.com/hikaMaeng/ruvent.git?tag=v0.2.0#150b31409139adeeab92798628ea443382221365"
+version = "0.2.1"
+source = "git+https://github.com/hikaMaeng/ruvent.git?tag=v0.2.1#e6e6a4f96bbe5a2cf77e1a974ed28b99be3330f4"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1398,8 +1398,8 @@ dependencies = [
 
 [[package]]
 name = "ruvent-client"
-version = "0.2.0"
-source = "git+https://github.com/hikaMaeng/ruvent.git?tag=v0.2.0#150b31409139adeeab92798628ea443382221365"
+version = "0.2.1"
+source = "git+https://github.com/hikaMaeng/ruvent.git?tag=v0.2.1#e6e6a4f96bbe5a2cf77e1a974ed28b99be3330f4"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1412,8 +1412,8 @@ dependencies = [
 
 [[package]]
 name = "ruvent-contract"
-version = "0.2.0"
-source = "git+https://github.com/hikaMaeng/ruvent.git?tag=v0.2.0#150b31409139adeeab92798628ea443382221365"
+version = "0.2.1"
+source = "git+https://github.com/hikaMaeng/ruvent.git?tag=v0.2.1#e6e6a4f96bbe5a2cf77e1a974ed28b99be3330f4"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1424,8 +1424,8 @@ dependencies = [
 
 [[package]]
 name = "ruvent-graph"
-version = "0.2.0"
-source = "git+https://github.com/hikaMaeng/ruvent.git?tag=v0.2.0#150b31409139adeeab92798628ea443382221365"
+version = "0.2.1"
+source = "git+https://github.com/hikaMaeng/ruvent.git?tag=v0.2.1#e6e6a4f96bbe5a2cf77e1a974ed28b99be3330f4"
 dependencies = [
  "async-trait",
  "reqwest",
@@ -1440,8 +1440,8 @@ dependencies = [
 
 [[package]]
 name = "ruvent-protocol"
-version = "0.2.0"
-source = "git+https://github.com/hikaMaeng/ruvent.git?tag=v0.2.0#150b31409139adeeab92798628ea443382221365"
+version = "0.2.1"
+source = "git+https://github.com/hikaMaeng/ruvent.git?tag=v0.2.1#e6e6a4f96bbe5a2cf77e1a974ed28b99be3330f4"
 dependencies = [
  "bytes",
  "ruvent-contract",
@@ -1450,8 +1450,8 @@ dependencies = [
 
 [[package]]
 name = "ruvent-server"
-version = "0.2.0"
-source = "git+https://github.com/hikaMaeng/ruvent.git?tag=v0.2.0#150b31409139adeeab92798628ea443382221365"
+version = "0.2.1"
+source = "git+https://github.com/hikaMaeng/ruvent.git?tag=v0.2.1#e6e6a4f96bbe5a2cf77e1a974ed28b99be3330f4"
 dependencies = [
  "bytes",
  "ruvent",
