@@ -20,18 +20,17 @@ use std::{collections::BTreeMap, env, sync::Arc, time::Duration};
 
 const RETRY: Duration = Duration::from_millis(200);
 const POLL: Duration = Duration::from_millis(50);
+const IN_FLIGHT: usize = 8;
 const LEASE_HEARTBEAT: Duration = Duration::from_secs(5);
 
 pub struct Events {
     database: Arc<Database>,
     transport: Transport,
     producer: Producer,
-    connector: Arc<Tcp>,
-    servers: Servers,
 }
 
 impl Events {
-    pub fn connect(database: Arc<Database>) -> Result<Self, Failure> {
+    fn endpoint() -> Result<(Transport, Arc<Tcp>, Servers), Failure> {
         let address = env::var("DC_RUVENT_ADDR").unwrap_or_else(|_| "ledger:7400".into());
         let channel = env::var("DC_RUVENT_CHANNEL")
             .unwrap_or_else(|_| "01932c10-0000-7000-8000-000000000001".into());
@@ -42,25 +41,31 @@ impl Events {
         let transport = Transport::new(channel.parse::<Channel>()?)?;
         let connector = Arc::new(Tcp::new(token));
         let servers = Servers::new([address]);
-        let producer = Producer::start(connector.clone(), &servers, ProducerConfig::default());
+        Ok((transport, connector, servers))
+    }
+
+    pub fn connect(database: Arc<Database>) -> Result<Self, Failure> {
+        let (transport, connector, servers) = Self::endpoint()?;
+        let producer = Producer::start(connector, &servers, ProducerConfig::default());
         Ok(Self {
             database,
             transport,
             producer,
-            connector,
-            servers,
         })
     }
 
-    pub fn worker<E: Executor + Send + Sync + 'static>(&self, executor: Arc<E>) -> Worker {
-        let mut builder = Worker::builder(self.connector.clone(), &self.servers);
-        let store = self.database.clone();
-        let validator = self.transport.clone();
+    pub fn worker<E: Executor + Send + Sync + 'static>(
+        store: Arc<Database>,
+        executor: Arc<E>,
+    ) -> Result<Worker, Failure> {
+        let (transport, connector, servers) = Self::endpoint()?;
+        let mut builder = Worker::builder(connector, &servers);
+        let validator = transport.clone();
         let slots = WorkerSlotConfig {
             run_limit: Duration::from_secs(7200),
             ..Default::default()
         };
-        for service in self.transport.services_with_failures(slots, move |event, failures| {
+        for service in transport.services_with_failures(slots, move |event, failures| {
             let store = store.clone();
             let executor = executor.clone();
             let validator = validator.clone();
@@ -68,7 +73,7 @@ impl Events {
         }) {
             builder = builder.service(service);
         }
-        builder.start()
+        Ok(builder.start())
     }
 
     pub async fn publish_entries(self: Arc<Self>) {
@@ -88,24 +93,7 @@ impl Events {
                 let events = self.clone();
                 let key = project.clone();
                 running.entry(project).or_insert_with(|| {
-                    publishers.spawn(async move {
-                        let mut next_recovery = tokio::time::Instant::now();
-                        loop {
-                            if tokio::time::Instant::now() >= next_recovery {
-                                if let Err(error) = events.recover(&key).await {
-                                    eprintln!("run recovery for {key}: {error}");
-                                }
-                                next_recovery =
-                                    tokio::time::Instant::now() + Duration::from_secs(1);
-                            }
-                            if let Err(error) = events.publish_pending(&key).await {
-                                eprintln!("entry outbox for {key}: {error}");
-                                tokio::time::sleep(Duration::from_secs(1)).await;
-                                continue;
-                            }
-                            tokio::time::sleep(POLL).await;
-                        }
-                    })
+                    publishers.spawn(async move { events.publish_project(&key).await })
                 });
             }
             while let Some(outcome) = publishers.try_join_next() {
@@ -119,25 +107,120 @@ impl Events {
         }
     }
 
-    async fn publish_pending(&self, project: &str) -> Result<(), Failure> {
-        let runs = Runs(&self.database);
-        for entry in runs.pending(project).await? {
-            tokio::time::timeout(
-                Duration::from_secs(3),
-                self.transport.send_committed(&self.producer, &entry.event),
-            )
-            .await??;
-            runs.published(&entry).await?;
+    async fn publish_project(&self, project: &str) {
+        let wake = tokio::sync::Notify::new();
+        tokio::select! {
+            _ = self.database.watch_entries(project, &wake) => {}
+            _ = self.publish_loop(project, &wake) => {}
         }
-        Ok(())
     }
 
-    async fn recover(&self, project: &str) -> Result<(), Failure> {
+    async fn publish_loop(&self, project: &str, wake: &tokio::sync::Notify) {
+        use tokio::time::Instant;
+        let runs = Runs(&self.database);
+        let mut next_cleanup = Instant::now();
+        let mut next_recovery = Instant::now();
+        let mut interval = Duration::from_secs(1);
+        loop {
+            if Instant::now() >= next_cleanup {
+                let delay = match runs.cleanup_artifacts(project).await {
+                    Ok(256) => 1,
+                    Ok(_) => 60,
+                    Err(error) => {
+                        eprintln!("artifact cleanup for {project}: {error}");
+                        60
+                    }
+                };
+                next_cleanup = Instant::now() + Duration::from_secs(delay);
+            }
+            if Instant::now() >= next_recovery {
+                interval = match self.recover(project).await {
+                    Ok(false) => (interval * 2).min(Duration::from_secs(15)),
+                    Ok(true) => Duration::from_secs(1),
+                    Err(error) => {
+                        eprintln!("run recovery for {project}: {error}");
+                        Duration::from_secs(1)
+                    }
+                };
+                next_recovery = Instant::now() + interval;
+            }
+            match self.publish_pending(project).await {
+                Ok(true) => {
+                    // A new run may have a short deadline. Drain queued batches immediately.
+                    interval = Duration::from_secs(1);
+                    next_recovery = next_recovery.min(Instant::now() + interval);
+                    continue;
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    eprintln!("entry outbox for {project}: {error}");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
+                }
+            }
+            tokio::select! {
+                _ = wake.notified() => {}
+                _ = tokio::time::sleep_until(next_recovery.min(next_cleanup)) => {}
+            }
+        }
+    }
+
+    async fn publish_pending(&self, project: &str) -> Result<bool, Failure> {
+        let runs = Runs(&self.database);
+        let entries = runs.pending(project).await?;
+        if entries.is_empty() {
+            return Ok(false);
+        }
+        // Preserve order within a run. Pipeline independent runs on the same producer.
+        use futures_util::{stream, StreamExt};
+        let mut groups = BTreeMap::new();
+        let mut confirmed = Vec::with_capacity(entries.len());
+        for entry in entries {
+            groups
+                .entry(entry.run.clone())
+                .or_insert_with(Vec::new)
+                .push(entry);
+        }
+        let mut sends = stream::iter(groups.into_values())
+            .map(|group| async move {
+                let mut sent = Vec::new();
+                for entry in group {
+                    let outcome = tokio::time::timeout(
+                        Duration::from_secs(3),
+                        self.transport.send_committed(&self.producer, &entry.event),
+                    )
+                    .await;
+                    match outcome {
+                        Ok(Ok(_)) => sent.push(entry),
+                        Ok(Err(err)) => return (sent, Some(Failure::from(err))),
+                        Err(err) => return (sent, Some(Failure::from(err))),
+                    }
+                }
+                (sent, None)
+            })
+            .buffer_unordered(IN_FLIGHT);
+        let mut failure = None;
+        while let Some((sent, error)) = sends.next().await {
+            confirmed.extend(sent);
+            failure = failure.or(error);
+        }
+        let refs: Vec<_> = confirmed.iter().collect();
+        runs.mark_published(project, &refs).await?;
+        if let Some(err) = failure {
+            return Err(err);
+        }
+        Ok(true)
+    }
+
+    async fn recover(&self, project: &str) -> Result<bool, Failure> {
         use futures_util::{stream, StreamExt};
         let runs = Runs(&self.database);
+        if !runs.has_live_runs(project).await? {
+            return Ok(false);
+        }
         runs.expire_due(project).await?;
         stream::iter(runs.recover_ready(project).await?)
-            .for_each_concurrent(8, |event| async move {
+            .for_each_concurrent(IN_FLIGHT, |event| async move {
                 let _ = tokio::time::timeout(
                     Duration::from_secs(3),
                     self.transport.send_committed(&self.producer, &event),
@@ -145,7 +228,7 @@ impl Events {
                 .await;
             })
             .await;
-        Ok(())
+        Ok(true)
     }
 
     async fn wait_for_run(
@@ -162,6 +245,8 @@ impl Events {
             .submit_invocation(plan, entry, message, invocation)
             .await?;
         let runs = Runs(&self.database);
+        // Subscribe before the first read so a racing commit cannot be missed.
+        let mut completed = self.database.watch_result(&project, &id);
         let mut stage = String::new();
         let mut last = std::time::Instant::now();
         let mut report_at = last;
@@ -194,12 +279,10 @@ impl Events {
                         report_at = now + Duration::from_millis(700);
                     }
                 }
-                tokio::time::sleep(if wait > 60 {
-                    Duration::from_millis(250)
-                } else {
-                    POLL
-                })
-                .await;
+                // LISTEN can disconnect. Recheck durable state and keep reporting progress.
+                let fallback = if progress.is_some() { 700 } else { 1000 };
+                let _ = tokio::time::timeout(Duration::from_millis(fallback), completed.changed())
+                    .await;
             }
         })
         .await

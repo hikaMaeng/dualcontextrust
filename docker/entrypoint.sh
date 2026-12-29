@@ -62,7 +62,6 @@ ledger_ready() {
     (exec 3<>/dev/tcp/127.0.0.1/7400) 2>/dev/null
 }
 
-install -d -o 65532 -g 65532 /var/lib/ruvent
 POSTGRES_PASSWORD="$DC_PG_ADMIN_PASSWORD" docker-entrypoint.sh postgres -c listen_addresses=127.0.0.1 &
 pg_pid=("$!")
 wait_ready PostgreSQL "${pg_pid[0]}" pg_isready -q -h 127.0.0.1 -U postgres
@@ -95,12 +94,15 @@ fi
 gosu 65532:65532 dualcontextrust "$http_mode" &
 http_pid=("$!")
 
-while true; do
-    check_running PostgreSQL "${pg_pid[0]}"
-    if (( ${#ledger_pid[@]} > 0 )); then check_running Ruvent "${ledger_pid[0]}"; fi
-    check_running Project-control "${control_pid[0]}"
-    check_running Browser-crawler "${crawler_pid[0]}"
-    for pid in "${worker_pids[@]}"; do check_running worker "$pid"; done
-    check_running HTTP "${http_pid[0]}"
-    sleep 1
-done
+check_running PostgreSQL "${pg_pid[0]}"
+if (( ${#ledger_pid[@]} > 0 )); then check_running Ruvent "${ledger_pid[0]}"; fi
+check_running Project-control "${control_pid[0]}"
+check_running Browser-crawler "${crawler_pid[0]}"
+for pid in "${worker_pids[@]}"; do check_running worker "$pid"; done
+check_running HTTP "${http_pid[0]}"
+
+# All remaining children are long-lived services. Any exit requires a restart.
+status=0
+wait -n -p exited_pid || status=$?
+echo "Service process ${exited_pid:-unknown} exited with status $status" >&2
+exit 1

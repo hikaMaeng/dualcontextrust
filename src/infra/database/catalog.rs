@@ -16,6 +16,14 @@ const SCHEMA: &str = "
         error text,
         changed_at timestamptz NOT NULL DEFAULT now()
     );
+    CREATE OR REPLACE FUNCTION dc_notify_registry() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+        PERFORM pg_notify('dc_wakeup', '');
+        RETURN NULL;
+    END $$;
+    CREATE OR REPLACE TRIGGER dc_registry_changed
+        AFTER INSERT OR UPDATE OF state,migrated OR DELETE ON dc_project_registry
+        FOR EACH ROW EXECUTE FUNCTION dc_notify_registry();
     CREATE TABLE IF NOT EXISTS dc_template_jobs (
         project text PRIMARY KEY REFERENCES dc_project_registry(id) ON DELETE CASCADE,
         kind text NOT NULL,
@@ -312,6 +320,7 @@ pub(crate) async fn assign_initial_projects(db: &impl GenericClient) -> Result<(
 
 pub(super) async fn setup(admin: &Client, settings: &Settings) -> Result<(), Failure> {
     let role = ROLE;
+    let catalog = &settings.catalog_database;
     admin.batch_execute(SCHEMA).await?;
     admin.batch_execute(include_str!("auth.sql")).await?;
     if admin
@@ -322,7 +331,7 @@ pub(super) async fn setup(admin: &Client, settings: &Settings) -> Result<(), Fai
         let password = settings.password(role);
         admin.batch_execute(&format!("CREATE ROLE {role} LOGIN PASSWORD '{password}' NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION")).await?;
     }
-    admin.batch_execute(&format!("GRANT CONNECT ON DATABASE postgres TO {role};
+    admin.batch_execute(&format!("GRANT CONNECT ON DATABASE \"{catalog}\" TO {role};
         GRANT USAGE ON SCHEMA public TO {role};
         GRANT SELECT,INSERT ON dc_project_registry TO {role};
         GRANT SELECT,INSERT,UPDATE,DELETE ON dc_template_jobs TO {role};

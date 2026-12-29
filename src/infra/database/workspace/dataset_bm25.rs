@@ -4,7 +4,7 @@ use deadpool_postgres::{Object, Pool};
 use tokio_postgres::Row;
 
 const LEXEMES: &str =
-    "to_tsvector('public.korean'::regconfig, concat_ws(' ', data.title::text, data.body::text))";
+    "to_tsvector('public.korean'::regconfig, public.dc_search_text(concat_ws(' ', data.title::text, data.body::text)))";
 const LENGTH: &str = "COALESCE((SELECT sum(cardinality(positions)) FROM unnest(doc.lexemes)), 0)";
 
 pub(super) async fn search(

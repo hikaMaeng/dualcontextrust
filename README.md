@@ -4,7 +4,11 @@ DualContext는 프로젝트의 자료를 조사하고, 질문에 참고할 컨�
 
 관리 화면에서 조사원, 프로시저, 라우터와 그룹, 컨텍스트 계획, 라이터, 모델을 설정한다. 시험 실행에는 수집 자료, 라우팅 기록, 컨텍스트, 모델이 만든 증강 전후 답변이 남는다. 시험 실행과 MCP는 같은 Rust 엔진을 쓴다.
 
-## 시작
+[GF 운영 절차](scripts/native/README.md)는 Windows 서비스 관리, NAS 동기화, 한국어 검색 시험과 복구 방법을 다룬다.
+
+개발과 검증, Git 게시는 개발 PC에서 마친다. GF 배포는 사용자가 별도로 지시할 때 진행한다. [작업 지침](AGENTS.md)에 완료 기준과 배포 범위를 정리했다.
+
+## 독립 Docker 설치
 
 시작 스크립트는 `Cargo.lock`에 고정된 Ruvent 커밋을 받아 Linux용 바이너리를 빌드한다. `docker/Dockerfile`은 pgvector 배포 이미지(PostgreSQL 17.12, pgvector 0.8.7)에 MeCab-ko, 한국어 사전과 `textsearch_ko`를 추가한다. Compose의 `app` 컨테이너 하나에서 PostgreSQL, Ruvent, HTTP·MCP 서버, 워커와 Crawl4AI를 실행한다. `-Workers`는 컨테이너 안의 워커 수다.
 
@@ -26,7 +30,7 @@ Invoke-RestMethod http://127.0.0.1:18083/health
 | `DC_HTTP_HOST` | TLS 프록시에서 사용할 호스트 이름. 프록시는 원래 `Host`를 전달한다 |
 | `DC_HTTP_API_KEY` | HTTP MCP와 프로젝트 목록·문서 등록·증강·호출 취소 API에 쓰는 Bearer 키 |
 
-처음 실행하면 `.env`에 접속 키를 생성한다. 컨테이너 교체 시 기존 PostgreSQL과 Ruvent 볼륨을 다시 연결한다. 복원한 프로젝트에 예상한 DB가 없으면 시작을 중단한다. 운영 인스턴스를 교체할 때는 [백업과 복원 절차](docs/runtime.md#백업과-복원)를 따른다.
+처음 실행하면 `.env`에 접속 키를 생성한다. 컨테이너 교체 시 기존 PostgreSQL 볼륨을 다시 연결한다. 복원한 프로젝트에 예상한 DB가 없으면 시작을 중단한다. 운영 인스턴스를 교체할 때는 [백업과 복원 절차](docs/runtime.md#백업과-복원)를 따른다.
 
 ### 로그인 계정
 

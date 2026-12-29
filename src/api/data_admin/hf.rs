@@ -268,22 +268,28 @@ impl HfClient {
             .query_one("SELECT token FROM hf_settings WHERE id=1", &[])
             .await?
             .get(0);
-        let client = Client::builder()
-            .redirect(reqwest::redirect::Policy::custom(|hop| {
-                let same_origin = hop.previous().first().is_some_and(|start| {
-                    start.origin() == hop.url().origin()
-                        && hop.url().username().is_empty()
-                        && hop.url().password().is_none()
-                });
-                if same_origin && hop.previous().len() < 6 {
-                    hop.follow()
-                } else {
-                    hop.stop()
-                }
-            }))
-            .timeout(Duration::from_secs(35))
-            .user_agent("dualcontextrust/0.1")
-            .build()
+        static CLIENT: std::sync::OnceLock<reqwest::Result<Client>> = std::sync::OnceLock::new();
+        let client = CLIENT
+            .get_or_init(|| {
+                Client::builder()
+                    .redirect(reqwest::redirect::Policy::custom(|hop| {
+                        let same_origin = hop.previous().first().is_some_and(|start| {
+                            start.origin() == hop.url().origin()
+                                && hop.url().username().is_empty()
+                                && hop.url().password().is_none()
+                        });
+                        if same_origin && hop.previous().len() < 6 {
+                            hop.follow()
+                        } else {
+                            hop.stop()
+                        }
+                    }))
+                    .timeout(Duration::from_secs(35))
+                    .user_agent("dualcontextrust/0.1")
+                    .build()
+            })
+            .as_ref()
+            .cloned()
             .map_err(|_| DataError::unavailable("Could not configure the Hugging Face client"))?;
         Ok(Self { client, token })
     }

@@ -46,14 +46,7 @@ async fn main() -> Result<(), Failure> {
     let database = Arc::new(Database::connect()?);
     database.refresh_projects().await?;
     let registry = Arc::clone(&database);
-    let refresh = tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            if let Err(error) = registry.refresh_projects().await {
-                eprintln!("project registry: {error}");
-            }
-        }
-    });
+    let refresh = tokio::spawn(async move { registry.watch_projects().await });
     let judge = weak_judge()?;
     let executor = || {
         match &judge {
@@ -63,8 +56,7 @@ async fn main() -> Result<(), Failure> {
         .with_workspace(database.clone())
     };
     if command == "worker" {
-        let events = Events::connect(database.clone())?;
-        let worker = events.worker(Arc::new(executor()));
+        let worker = Events::worker(database.clone(), Arc::new(executor()))?;
         shutdown().await;
         worker.shutdown().await;
         refresh.abort();
@@ -156,8 +148,6 @@ async fn ledger() -> Result<(), Failure> {
     }
     let text = serde_json::json!({
         "listen": env::var("DC_LEDGER_LISTEN").unwrap_or_else(|_| "0.0.0.0:7400".into()),
-        "journal": env::var("DC_LEDGER_DIR").unwrap_or_else(|_| "/var/lib/ruvent/journal".into()),
-        "durability": "strict",
         "credentials": [{
             "name": "graph",
             "token": token,

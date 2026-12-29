@@ -43,7 +43,6 @@ services:
       - "127.0.0.1:${DC_HTTP_PORT:-18083}:18083"
     volumes:
       - postgres:/var/lib/postgresql/data
-      - ledger:/var/lib/ruvent
       - type: bind
         source: ${DC_SOURCE_DIR:-./src}
         target: /var/lib/dualcontext/sources
@@ -62,14 +61,14 @@ services:
             [[ "$$status" == 'HTTP/1.0 200 '* || "$$status" == 'HTTP/1.1 200 '* ]] || exit 1
             exec 3>&-
           done
-      interval: 2s
+      start_interval: 2s
+      interval: 30s
       timeout: 3s
-      retries: 25
+      retries: 2
       start_period: 120s
 
 volumes:
   postgres:
-  ledger:
 
 networks:
   default:

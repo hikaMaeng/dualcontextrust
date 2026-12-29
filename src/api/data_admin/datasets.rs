@@ -442,11 +442,11 @@ struct BuildInput {
 }
 
 async fn start_build(
-    State(db): State<Arc<Database>>,
+    State(database): State<Arc<Database>>,
     Path((project, id)): Path<(String, i32)>,
     input: Option<Json<BuildInput>>,
 ) -> DataResult<(StatusCode, Json<Value>)> {
-    let db = connection(&db, &project).await?;
+    let db = connection(&database, &project).await?;
     let resync = input
         .map(|input| input.0)
         .unwrap_or_default()
@@ -458,6 +458,7 @@ async fn start_build(
         THEN concat('huggingface:',trim(chunking#>>'{tokenizer,model}')) ELSE 'Qwen3.5 BPE' END),true,$2
         FROM datasets WHERE id=$1 RETURNING to_jsonb(dataset_builds)",&[&id,&resync]).await?
         .ok_or_else(||DataError::missing("dataset not found"))?;
+    database.dataset_queued.notify_one();
     Ok((StatusCode::ACCEPTED, Json(view_build(&row.get(0)))))
 }
 

@@ -2,6 +2,7 @@ use super::TokenCounter;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,6 +49,21 @@ pub(super) fn parse_file(
     };
     let body = match kind {
         "docx" => docx(bytes)?,
+        "pdf" if cfg!(windows) => parse_external(
+            "python3",
+            &[
+                "-c",
+                r#"import sys, pypdfium2 as pdf
+doc = pdf.PdfDocument(sys.stdin.buffer.read())
+for page in doc:
+    text = page.get_textpage()
+    sys.stdout.buffer.write(text.get_text_bounded().encode("utf-8") + b"\n")
+    text.close()
+    page.close()
+"#,
+            ],
+            bytes,
+        )?,
         "pdf" => parse_external("pdftotext", &["-", "-"], bytes)?,
         "parquet" => return parquet(bytes, limit).map(|rows| (rows, vec![])),
         _ => std::str::from_utf8(bytes)
@@ -223,7 +239,12 @@ fn parse_external(binary: &str, args: &[&str], bytes: &[u8]) -> Result<String, &
         io::{Read, Write},
         process::{Command, Stdio},
     };
-    let mut tool = Command::new(binary)
+    let executable = if binary == "python3" {
+        std::env::var_os("DC_PYTHON").unwrap_or_else(|| binary.into())
+    } else {
+        binary.into()
+    };
+    let mut tool = Command::new(executable)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -435,18 +456,33 @@ fn render(template: &str, row: &Value) -> String {
     output.trim().into()
 }
 
+fn hangul(ch: char) -> bool {
+    matches!(ch, '\u{ac00}'..='\u{d7a3}' | '\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}')
+}
+
 pub(super) fn sentences(text: &str) -> Vec<String> {
+    let normalized: String = text.nfc().collect();
+    let text = normalized.as_str();
     let mut result = vec![];
     let mut start = 0;
     let mut characters = text.char_indices().peekable();
     while let Some((index, ch)) = characters.next() {
+        let punctuation = matches!(ch, '.' | '!' | '?' | '。' | '！' | '？');
+        let mut end = index + ch.len_utf8();
+        if punctuation {
+            while let Some(&(i, close @ ('”' | '’' | '」' | '』' | '\"'))) = characters.peek()
+            {
+                end = i + close.len_utf8();
+                characters.next();
+            }
+        }
         let boundary = ch == '\n'
-            || (matches!(ch, '.' | '!' | '?' | '。' | '！' | '？')
-                && characters
-                    .peek()
-                    .is_none_or(|(_, next)| next.is_whitespace()));
+            || (punctuation
+                && characters.peek().is_none_or(|(_, next)| {
+                    next.is_whitespace()
+                        || (hangul(*next) && text[..index].ends_with(['다', '요', '까', '죠']))
+                }));
         if boundary {
-            let end = index + ch.len_utf8();
             let item = text[start..end].trim();
             if !item.is_empty() {
                 result.push(item.to_owned());
@@ -463,7 +499,8 @@ pub(super) fn sentences(text: &str) -> Vec<String> {
 pub(super) fn chunk(document: &Document, options: &Value, counter: &TokenCounter) -> Vec<Chunk> {
     let method = options["method"].as_str().unwrap_or("recursive");
     let (max, overlap) = limits(options);
-    let body = document.embed_text.as_str();
+    let normalized: String = document.embed_text.nfc().collect();
+    let body = normalized.as_str();
     let body = if options["stripFrontMatter"] == true {
         body.strip_prefix("---\n")
             .and_then(|stripped| stripped.split_once("\n---\n"))
@@ -703,6 +740,15 @@ fn cuts(text: &str, max: usize, overlap: usize, counter: &TokenCounter) -> Vec<S
                 high = mid - 1;
             }
         }
+        // With Korean text prefer the last complete word within the budget.
+        if end < total && text[left..characters[end]].chars().any(hangul) {
+            if let Some(boundary) = (start + (end - start).div_ceil(2)..=end)
+                .rev()
+                .find(|&at| text[characters[at]..].starts_with(char::is_whitespace) && within(at))
+            {
+                end = boundary;
+            }
+        }
         let right = characters[end];
         out.push(text[left..right].trim().into());
         if end == total {
@@ -714,6 +760,11 @@ fn cuts(text: &str, max: usize, overlap: usize, counter: &TokenCounter) -> Vec<S
             && counter.count(&text[characters[next - 1]..right]) <= overlap
         {
             next -= 1;
+        }
+        if next < end && text[characters[next]..right].chars().any(hangul) {
+            while next < end && !text[..characters[next]].ends_with(char::is_whitespace) {
+                next += 1;
+            }
         }
         start = next;
     }
@@ -794,5 +845,37 @@ impl PreviewMetrics {
             mid_sentence_cuts: split_sentences,
             no_overlap_chunks,
         }
+    }
+}
+
+#[cfg(test)]
+mod korean_tests {
+    use super::*;
+
+    #[test]
+    fn korean_sentences_quotes_numbers_and_decomposed_hangul() {
+        let text: String = "“몇 도인가요?” 기온은 3.5도입니다.다음 날은 맑아요!"
+            .nfd()
+            .collect();
+        assert_eq!(
+            sentences(&text),
+            ["“몇 도인가요?”", "기온은 3.5도입니다.", "다음 날은 맑아요!"]
+        );
+    }
+
+    #[test]
+    fn korean_chunks_keep_words_and_token_budget() {
+        let text = "서울역에서 부산역까지 고속열차를 타고 이동합니다. ".repeat(8);
+        let counter = TokenCounter::Builtin;
+        let result = cuts(&text, 18, 0, &counter);
+        assert!(result.len() > 2);
+        assert!(result
+            .iter()
+            .all(|s| !s.is_empty() && counter.count(s) <= 18));
+        assert_eq!(result.join(" "), text.trim());
+        let long = "대한민국".repeat(60);
+        let result = cuts(&long, 12, 0, &counter);
+        assert!(result.iter().all(|s| counter.count(s) <= 12));
+        assert_eq!(result.concat(), long);
     }
 }

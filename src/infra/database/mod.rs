@@ -1,9 +1,10 @@
 mod catalog;
-mod templates;
 pub(crate) mod model_budget;
 pub(crate) mod project_graph;
 mod provision;
+mod results;
 mod runs;
+mod templates;
 mod workspace;
 pub(crate) use runs::Claim;
 
@@ -23,8 +24,10 @@ use crate::domain::{AppError, Document, Sources};
 use async_trait::async_trait;
 use deadpool_postgres::{Manager, Pool};
 use sha2::{Digest, Sha256};
+use std::time::Duration;
 use std::{collections::BTreeMap, env, sync::RwLock};
-use tokio_postgres::{Config, NoTls};
+use tokio::sync::Notify;
+use tokio_postgres::{AsyncMessage, Config, NoTls};
 
 pub(crate) use catalog::{assign_initial_projects, MemberChange};
 pub use catalog::{NewProject, ProjectEntry};
@@ -35,7 +38,9 @@ pub type Failure = Box<dyn std::error::Error + Send + Sync>;
 const MIGRATION: &str = include_str!("schema.sql");
 
 pub struct Database {
+    results: results::Signals,
     projects: RwLock<BTreeMap<String, (Pool, bool)>>,
+    pub(crate) dataset_queued: Notify,
     control: Pool,
     settings: Settings,
 }
@@ -43,14 +48,13 @@ pub struct Database {
 impl Database {
     pub fn connect() -> Result<Self, Failure> {
         let settings = Settings::load()?;
-        let control = Pool::builder(Manager::new(
-            settings.connect_as("postgres", catalog::ROLE, &settings.password(catalog::ROLE)),
-            NoTls,
-        ))
-        .max_size(6)
-        .build()?;
+        let control = Pool::builder(Manager::new(settings.catalog_config(), NoTls))
+            .max_size(6)
+            .build()?;
         Ok(Self {
+            results: results::Signals::default(),
             projects: RwLock::new(BTreeMap::new()),
+            dataset_queued: Notify::new(),
             control,
             settings,
         })
@@ -81,6 +85,33 @@ impl Database {
             .is_some_and(|(_, migrated)| *migrated)
     }
 
+    pub async fn watch_projects(&self) {
+        let wake = Notify::new();
+        let config = self.settings.catalog_config();
+        tokio::select! {
+            _ = listen(config, &wake, None) => {}
+            _ = async {
+                loop {
+                    let _ = tokio::time::timeout(Duration::from_secs(30), wake.notified()).await;
+                    if let Err(error) = self.refresh_projects().await {
+                        eprintln!("project registry: {error}");
+                    }
+                }
+            } => {}
+        }
+    }
+
+    pub(crate) async fn watch_entries(&self, project: &str, wake: &Notify) {
+        let config = self
+            .settings
+            .project_config(project, self.is_migrated(project));
+        listen(config, wake, Some((self, project))).await;
+    }
+
+    pub(crate) fn watch_result(&self, project: &str, id: &str) -> results::Waiter<'_> {
+        self.results.subscribe(project, id)
+    }
+
     pub async fn refresh_projects(&self) -> Result<(), Failure> {
         let db = self.control.get().await?;
         let rows = db
@@ -101,15 +132,7 @@ impl Database {
                 next.insert(project, (pool, previous_mode));
                 continue;
             }
-            let role = database_name(&project);
-            let db_name = if migrated {
-                format!("dc_{project}")
-            } else {
-                role.clone()
-            };
-            let config =
-                self.settings
-                    .connect_as(&db_name, &role, &self.settings.password(&project));
+            let config = self.settings.project_config(&project, migrated);
             let pool = Pool::builder(Manager::new(config, NoTls))
                 .max_size(12)
                 .build()?;
@@ -159,7 +182,10 @@ impl Database {
         max_sequence: Option<i64>,
     ) -> Result<Vec<Document>, AppError> {
         let mut documents = self.snapshot_at(project, max_sequence).await?;
+        use unicode_normalization::UnicodeNormalization;
         let words: Vec<_> = query
+            .nfc()
+            .collect::<String>()
             .split(|character: char| !character.is_alphanumeric())
             .filter(|word| !word.is_empty() && word.len() <= 96)
             .map(str::to_owned)
@@ -174,7 +200,7 @@ impl Database {
                 "WITH input AS (
                 SELECT to_tsquery('simple', string_agg(quote_literal(term), ' | ')) AS simple,
                        to_tsquery('public.korean', string_agg(quote_literal(term), ' | ')) AS korean
-                FROM (SELECT DISTINCT lower(word) AS term FROM unnest($1::text[]) AS word) words
+                FROM (SELECT DISTINCT lower(public.dc_search_text(word)) AS term FROM unnest($1::text[]) AS word WHERE btrim(public.dc_search_text(word)) <> '') words
              )
              SELECT id, revision, title, body, origin
              FROM dc_imported_documents, input
@@ -222,7 +248,50 @@ fn source_error(error: impl std::fmt::Display) -> AppError {
     AppError::Unavailable("Project database operation failed".into())
 }
 
+// LISTEN is session-local. Keep it off the pool and drop the connection with its owner.
+async fn listen(config: Config, wake: &Notify, project: Option<(&Database, &str)>) {
+    loop {
+        if let Err(error) = listen_once(&config, wake, project).await {
+            eprintln!("database notifications: {error}");
+        }
+        wake.notify_one();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+async fn listen_once(
+    config: &Config,
+    wake: &Notify,
+    project: Option<(&Database, &str)>,
+) -> Result<(), Failure> {
+    let (client, mut connection) = config.connect(NoTls).await?;
+    let subscribe = async {
+        client.batch_execute("LISTEN dc_wakeup").await?;
+        // Recheck durable state after subscribing, including commits during reconnect.
+        wake.notify_one();
+        std::future::pending::<Result<(), Failure>>().await
+    };
+    tokio::select! {
+        result = subscribe => result,
+        result = async {
+            while let Some(message) = std::future::poll_fn(|cx| connection.poll_message(cx)).await {
+                if let AsyncMessage::Notification(notification) = message? {
+                    match (notification.payload(), project) {
+                        ("dataset", Some((db, _))) => db.dataset_queued.notify_one(),
+                        (payload, Some((db, name))) if payload.starts_with("run:") => {
+                            db.results.complete(name, &payload[4..]);
+                        }
+                        _ => wake.notify_one(),
+                    }
+                }
+            }
+            Ok(())
+        } => result,
+    }
+}
+
 struct Settings {
+    catalog_database: String,
     host: String,
     port: u16,
     projects: Vec<String>,
@@ -232,6 +301,17 @@ struct Settings {
 
 impl Settings {
     fn load() -> Result<Self, Failure> {
+        let catalog_database =
+            env::var("DC_CATALOG_DATABASE").unwrap_or_else(|_| "postgres".into());
+        if catalog_database.is_empty()
+            || catalog_database.len() > 63
+            || !catalog_database
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            || catalog_database.starts_with("dc_")
+        {
+            return Err("Invalid or reserved DC_CATALOG_DATABASE".into());
+        }
         let secret = env::var("DC_PROJECT_KEY")?;
         if secret.len() < 32 {
             return Err("DC_PROJECT_KEY must be at least 32 bytes".into());
@@ -265,6 +345,7 @@ impl Settings {
             return Err("DC_PROJECTS expects lowercase project names separated by commas".into());
         }
         Ok(Self {
+            catalog_database,
             host: env::var("DC_PG_HOST").unwrap_or_else(|_| "postgres".into()),
             port: env::var("DC_PG_PORT")
                 .unwrap_or_else(|_| "5432".into())
@@ -282,6 +363,24 @@ impl Settings {
         hasher.update([0]);
         hasher.update(project.as_bytes());
         format!("{:x}", hasher.finalize())
+    }
+
+    fn catalog_config(&self) -> Config {
+        self.connect_as(
+            &self.catalog_database,
+            catalog::ROLE,
+            &self.password(catalog::ROLE),
+        )
+    }
+
+    fn project_config(&self, project: &str, migrated: bool) -> Config {
+        let role = database_name(project);
+        let db = if migrated {
+            format!("dc_{project}")
+        } else {
+            role.clone()
+        };
+        self.connect_as(&db, &role, &self.password(project))
     }
 
     fn connect_as(&self, database: &str, user: &str, password: &str) -> Config {

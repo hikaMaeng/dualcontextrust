@@ -105,7 +105,7 @@ fn list_source(archive: bool) -> String {
         CASE WHEN request->>'source'='mcp' THEN request->>'effort' END AS effort,
         ARRAY(SELECT DISTINCT p->>'researcher' FROM jsonb_array_elements(coalesce(snapshot#>'{termination,result,pairs}','[]')) p WHERE p->>'researcher' IS NOT NULL) AS researchers,
         ARRAY(SELECT DISTINCT p->>'procedure' FROM jsonb_array_elements(coalesce(snapshot#>'{termination,result,pairs}','[]')) p WHERE p->>'procedure' IS NOT NULL) AS procedures,
-        to_tsvector('public.korean',request->>'query') AS search_tsv,
+        to_tsvector('public.korean',public.dc_search_text(request->>'query')) AS search_tsv,
         a.query_embedding,a.embedding_key,
         snapshot#>'{termination,result,usage}' AS usage
     FROM dc_admin_runs a JOIN dc_runs r ON r.id=a.run_id
@@ -140,11 +140,11 @@ pub(super) async fn list(
         THEN 1-(query_embedding::vector <=> $4::float8[]::vector) END";
     let query = format!("WITH runs AS ({source}), selected AS (
         SELECT *, CASE WHEN $4::float8[] IS NOT NULL THEN {similarity}
-                         WHEN $3 <> '' THEN ts_rank(search_tsv,plainto_tsquery('public.korean',$3))::float8 END AS score
+                         WHEN $3 <> '' THEN ts_rank(search_tsv,plainto_tsquery('public.korean',public.dc_search_text($3)))::float8 END AS score
         FROM runs WHERE (cardinality($1::text[])=0 OR researchers && $1)
           AND (cardinality($2::text[])=0 OR procedures && $2)
           AND CASE WHEN $4 IS NOT NULL THEN embedding_key=$5 AND ({similarity}) >= 0.8
-                   WHEN $3 <> '' THEN search_tsv @@ plainto_tsquery('public.korean',$3) ELSE true END
+                   WHEN $3 <> '' THEN search_tsv @@ plainto_tsquery('public.korean',public.dc_search_text($3)) ELSE true END
     ), page AS (
         SELECT * FROM selected ORDER BY CASE WHEN $4 IS NOT NULL THEN score END DESC NULLS LAST,id DESC LIMIT $6 OFFSET $7
     )
@@ -513,7 +513,7 @@ pub(super) async fn status(
         (SELECT extversion FROM pg_extension WHERE extname='textsearch_ko'),
         EXISTS (SELECT 1 FROM korean),
         (SELECT to_tsvector(id,'한국어 형태소 검색')::text FROM korean),
-        (SELECT count(*) FROM dc_runs WHERE request IS NOT NULL AND failure IS NULL AND snapshot->>'termination' IS NULL)",&[]).await.map_err(database_error)?;
+        (SELECT count(*) FROM dc_runs WHERE request IS NOT NULL AND failure IS NULL AND run_phase='running')",&[]).await.map_err(database_error)?;
     let name = state
         .db
         .catalog(&account.0)

@@ -192,24 +192,35 @@ impl Database {
             ("stage", "payload")
         };
         let run = |action: &str| {
-            let mut c = Command::new("/usr/local/bin/python3.12");
-            c.env_clear()
-                .env("PATH", "/usr/local/bin:/usr/bin:/bin")
-                .env("HOME", dir)
-                .env("TZ", "Asia/Seoul")
-                .env("PYTHONUTF8", "1")
-                .args([
-                    "-B",
-                    "-u",
-                    "/opt/dualcontext/commonsense/recipe/worker.py",
-                    action,
-                ])
-                .arg(dir)
-                .arg(id)
-                .arg(kind)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .kill_on_drop(true);
+            let python =
+                std::env::var_os("DC_PYTHON").unwrap_or_else(|| "/usr/local/bin/python3.12".into());
+            let worker = std::env::var_os("DC_TEMPLATE_WORKER")
+                .unwrap_or_else(|| "/opt/dualcontext/commonsense/recipe/worker.py".into());
+            let mut c = Command::new(python);
+            c.env_clear();
+            if let Some(root) = std::env::var_os("SystemRoot") {
+                c.env("SystemRoot", root);
+            }
+            c.env(
+                "PATH",
+                std::env::var_os("DC_TEMPLATE_PATH")
+                    .unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into()),
+            )
+            .env("TEMP", dir)
+            .env("TMP", dir)
+            .env("PGCLIENTENCODING", "UTF8")
+            .env("HOME", dir)
+            .env("TZ", "Asia/Seoul")
+            .env("PYTHONUTF8", "1")
+            .args(["-B", "-u"])
+            .arg(worker)
+            .arg(action)
+            .arg(dir)
+            .arg(id)
+            .arg(kind)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .kill_on_drop(true);
             c
         };
         let path = dir.join("edition.zip");

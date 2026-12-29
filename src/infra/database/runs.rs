@@ -1,10 +1,14 @@
 use super::{Database, Failure};
 use crate::domain::AppError;
-use ruvent_graph::{Activation, Binding, Decision, Error, Event, ExecutionStep, Executor, Inbox, Input, Message, Output, Plan, Preparation, Run, Work};
 use ruvent_graph::transport::Transport;
+use ruvent_graph::{
+    Activation, Binding, Decision, Error, Event, ExecutionStep, Executor, Inbox, Input, Message,
+    Output, Plan, Preparation, Run, Work,
+};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, VecDeque};
+use tokio_postgres::types::Type;
 
 const LEASE_SECONDS: i32 = 20;
 const MAX_ATTEMPTS: i64 = 64;
@@ -99,23 +103,46 @@ async fn lock_run(
     tx: &deadpool_postgres::Transaction<'_>,
     id: &str,
 ) -> Result<Option<(Run, Option<i64>)>, Failure> {
-    let Some(row) = tx.query_opt(
-        "SELECT snapshot, floor(extract(epoch FROM deadline_at)*1000)::bigint
+    let Some(row) = tx
+        .query_typed_opt(
+            "SELECT snapshot, floor(extract(epoch FROM deadline_at)*1000)::bigint
          FROM dc_runs WHERE id=$1 AND failure IS NULL FOR UPDATE",
-        &[&id],
-    ).await? else {
+            &[(&id, Type::TEXT)],
+        )
+        .await?
+    else {
         return Ok(None);
     };
     Ok(Some((decode_snapshot(row.get(0))?, row.get(1))))
 }
 
 async fn utc_ms(tx: &deadpool_postgres::Transaction<'_>) -> Result<u64, Failure> {
-    let row = tx.query_one("SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint", &[]).await?;
+    let row = tx
+        .query_typed_one(
+            "SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint",
+            &[],
+        )
+        .await?;
     Ok(u64::try_from(row.get::<_, i64>(0))?)
 }
 
 fn before_deadline(deadline: Option<i64>, now: u64) -> bool {
     deadline.is_none_or(|deadline| u64::try_from(deadline).is_ok_and(|deadline| deadline > now))
+}
+
+// Emit a hint at transaction commit, including requests without an admin record.
+async fn finish_and_notify(
+    tx: &deadpool_postgres::Transaction<'_>,
+    id: &str,
+) -> Result<(), Failure> {
+    tx.query_typed_one(
+        "WITH updated AS (
+             UPDATE dc_admin_runs SET finished_at=coalesce(finished_at,now()) WHERE run_id=$1
+         ) SELECT pg_notify('dc_wakeup','run:' || $1)",
+        &[(&id, Type::TEXT)],
+    )
+    .await?;
+    Ok(())
 }
 
 async fn record_failure(
@@ -131,7 +158,7 @@ async fn record_failure(
         }
     } else if run.result().is_none() && matches!(run.prepare(event), Ok(Preparation::Work(_))) {
         tx.execute("UPDATE dc_runs SET failure=$2 WHERE id=$1", &[&event.run, &message]).await?;
-        tx.execute("UPDATE dc_admin_runs SET finished_at=now() WHERE run_id=$1", &[&event.run]).await?;
+        finish_and_notify(tx, &event.run).await?;
     }
     Ok(())
 }
@@ -158,7 +185,7 @@ fn ingress_error(error: Error) -> Failure {
 impl Runs<'_> {
     pub async fn fail_corrupt(&self, event: &Event, raw: &Value) -> Result<bool, Failure> {
         let db = self.0.pool(&event.project)?.get().await?;
-        let changed = db.execute("UPDATE dc_runs SET failure='Corrupt run snapshot' WHERE id=$1 AND snapshot=$2 AND failure IS NULL",
+        let changed = db.execute("UPDATE dc_runs SET failure='Corrupt run snapshot' WHERE id=$1 AND snapshot=$2 AND failure IS NULL RETURNING pg_notify('dc_wakeup','run:' || id)",
             &[&event.run, raw]).await?;
         Ok(changed != 0)
     }
@@ -249,14 +276,18 @@ impl Runs<'_> {
         let limit = std::env::var("DC_PROJECT_ACTIVE_RUNS").ok()
             .and_then(|value| value.parse::<i64>().ok()).unwrap_or(64).clamp(1, 4096);
         // Each project has its own database. Hold this lock through the new run insert.
-        tx.query_one("SELECT pg_advisory_xact_lock(718472103)", &[]).await?;
-        let active: i64 = tx.query_one(
-            "SELECT count(*) FROM (SELECT 1 FROM dc_runs WHERE failure IS NULL AND (
-                (snapshot->>'termination' IS NULL AND (deadline_at IS NULL OR deadline_at>clock_timestamp()))
-                OR (snapshot#>>'{termination,drain}'='true' AND jsonb_path_exists(snapshot, '$.pending_finalizers ? (@ > 0)'))
+        tx.query_one("SELECT pg_advisory_xact_lock(718472103)", &[])
+            .await?;
+        let active: i64 = tx
+            .query_one(
+                "SELECT count(*) FROM (SELECT 1 FROM dc_runs WHERE failure IS NULL AND (
+                (run_phase='running' AND (deadline_at IS NULL OR deadline_at>clock_timestamp()))
+                OR run_phase='draining'
              ) LIMIT $1) AS active",
-            &[&limit],
-        ).await?.get(0);
+                &[&limit],
+            )
+            .await?
+            .get(0);
         if active >= limit {
             return Err(AppError::Unavailable("Project has reached its active run limit".into()).into());
         }
@@ -334,14 +365,18 @@ impl Runs<'_> {
             Preparation::Replay(next) => Claim::Replay(next),
             Preparation::Work(_) if remaining > 0 => return Err(Error::NotDue(remaining).into()),
             Preparation::Work(work) => match tx
-                .query_opt(
+                .query_typed_opt(
                     "INSERT INTO dc_run_claims(run_id,event_id,attempt,leased_until)
                  VALUES($1,$2,1,clock_timestamp()+make_interval(secs=>$3::int))
                  ON CONFLICT(run_id,event_id) DO UPDATE
                  SET attempt=dc_run_claims.attempt+1,leased_until=EXCLUDED.leased_until
                  WHERE dc_run_claims.leased_until <= clock_timestamp()
                  RETURNING attempt",
-                    &[&event.run, &event.id, &LEASE_SECONDS],
+                    &[
+                        (&event.run, Type::TEXT),
+                        (&event.id, Type::TEXT),
+                        (&LEASE_SECONDS, Type::INT4),
+                    ],
                 )
                 .await?
             {
@@ -369,9 +404,8 @@ impl Runs<'_> {
             "UPDATE dc_run_claims c SET leased_until=clock_timestamp()+make_interval(secs=>$4::int)
              FROM dc_runs r WHERE c.run_id=r.id AND c.run_id=$1 AND c.event_id=$2 AND c.attempt=$3
              AND c.leased_until>clock_timestamp() AND r.failure IS NULL AND (
-                 (r.snapshot->>'termination' IS NULL AND (r.deadline_at IS NULL OR r.deadline_at>clock_timestamp()))
-                 OR ($5::bool AND r.snapshot#>>'{termination,drain}'='true'
-                     AND jsonb_path_exists(r.snapshot, '$.pending_finalizers ? (@ > 0)'))
+                 (r.run_phase='running' AND (r.deadline_at IS NULL OR r.deadline_at>clock_timestamp()))
+                 OR ($5::bool AND r.run_phase='draining')
              )",
             &[&event.run,&event.id,&attempt,&LEASE_SECONDS,&event.kind.is_finalizer()],
         ).await?;
@@ -401,24 +435,26 @@ impl Runs<'_> {
         let Some((mut run, deadline)) = lock_run(&tx, &event.run).await? else {
             return Ok(Vec::new());
         };
-        if tx
-            .query_opt(
-                "SELECT 1 FROM dc_run_claims WHERE run_id=$1 AND event_id=$2 AND attempt=$3
-             AND leased_until > clock_timestamp()",
-                &[&event.run, &event.id, &attempt],
+        // Check the lease and sample the database clock after acquiring the row lock.
+        let owned = tx
+            .query_typed_opt(
+                "SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint
+                 FROM dc_run_claims WHERE run_id=$1 AND event_id=$2 AND attempt=$3
+                 AND leased_until > clock_timestamp()",
+                &[
+                    (&event.run, Type::TEXT),
+                    (&event.id, Type::TEXT),
+                    (&attempt, Type::INT8),
+                ],
             )
             .await?
-            .is_none()
-        {
-            return Err(ruvent_graph::Error::Stale.into());
-        }
-        let now = utc_ms(&tx).await?;
+            .ok_or(ruvent_graph::Error::Stale)?;
+        let now = u64::try_from(owned.get::<_, i64>(0))?;
         if !run.drains_finalizers() && !before_deadline(deadline, now) {
             return Ok(Vec::new());
         }
         let mut next = run.commit_at(decision, now)?;
-        if run.plan().revision.split('/').next() == Some(crate::domain::graph::WORKSPACE_REVISION)
-        {
+        if run.plan().revision.split('/').next() == Some(crate::domain::graph::WORKSPACE_REVISION) {
             // Record pure result transitions in this commit. Application work remains
             // in its own claim; newly ready work is recovered from the same snapshot.
             next = commit_stored_results(&mut run, next, now).await?;
@@ -428,21 +464,23 @@ impl Runs<'_> {
             .map_err(|error| ruvent_graph::Error::Invalid(error.to_string()))?;
         let snapshot = encode_snapshot(&run)?;
         let implementation = &run.plan().nodes[&event.node].body.implementation;
-        let pinned = (event.stage == ruvent_graph::Stage::Body && matches!(implementation.as_str(),
-            crate::domain::graph::CITED_PLAN_BODY | crate::domain::graph::CONFIGURED_PLAN_BODY))
-            .then(|| run.completed_bodies(implementation).next()).flatten()
-            .and_then(|body| body.pointer("/plan/job"));
-        tx.execute(
-            "UPDATE dc_runs SET snapshot=$2,pinned_job=coalesce($3,pinned_job) WHERE id=$1",
-            &[&event.run, &snapshot, &pinned],
-        )
-        .await?;
-        if run.result().is_some() {
-            tx.execute(
-                    "UPDATE dc_admin_runs SET finished_at=coalesce(finished_at,now()) WHERE run_id=$1",
-                &[&event.run],
+        let pinned = (event.stage == ruvent_graph::Stage::Body
+            && matches!(
+                implementation.as_str(),
+                crate::domain::graph::CITED_PLAN_BODY | crate::domain::graph::CONFIGURED_PLAN_BODY
+            ))
+        .then(|| run.completed_bodies(implementation).next())
+        .flatten()
+        .and_then(|body| body.pointer("/plan/job"));
+        let update = tx
+            .prepare_cached(
+                "UPDATE dc_runs SET snapshot=$2,pinned_job=coalesce($3,pinned_job) WHERE id=$1",
             )
             .await?;
+        tx.execute(&update, &[&event.run, &snapshot, &pinned])
+            .await?;
+        if run.result().is_some() {
+            finish_and_notify(&tx, &event.run).await?;
         }
         tx.commit().await?;
         Ok(next)
@@ -456,10 +494,10 @@ impl Runs<'_> {
             .await
             .map_err(super::source_error)?;
         let row = db
-            .query_one(
-                "SELECT CASE WHEN snapshot->>'termination' IS NOT NULL THEN snapshot END, failure
+            .query_typed_one(
+                "SELECT CASE WHEN run_phase<>'running' THEN snapshot END, failure
                  FROM dc_runs WHERE id=$1",
-                &[&id],
+                &[(&id, Type::TEXT)],
             )
             .await
             .map_err(super::source_error)?;
@@ -474,9 +512,10 @@ impl Runs<'_> {
     pub(crate) async fn expire_due(&self, project: &str) -> Result<(), Failure> {
         let mut db = self.0.pool(project)?.get().await?;
         let tx = db.transaction().await?;
-        let rows = tx.query(
-            "SELECT id,snapshot FROM dc_runs
-             WHERE failure IS NULL AND snapshot->>'termination' IS NULL AND deadline_at<=clock_timestamp()
+        let rows = tx
+            .query(
+                "SELECT id,snapshot FROM dc_runs
+             WHERE failure IS NULL AND run_phase='running' AND deadline_at<=clock_timestamp()
              ORDER BY deadline_at,id LIMIT 8 FOR UPDATE SKIP LOCKED",
             &[],
         ).await?;
@@ -491,11 +530,7 @@ impl Runs<'_> {
                         &[&id],
                     )
                     .await?;
-                    tx.execute(
-                        "UPDATE dc_admin_runs SET finished_at=now() WHERE run_id=$1",
-                        &[&id],
-                    )
-                    .await?;
+                    finish_and_notify(&tx, &id).await?;
                     continue;
                 }
             };
@@ -508,11 +543,7 @@ impl Runs<'_> {
                         &[&id],
                     )
                     .await?;
-                    tx.execute(
-                        "UPDATE dc_admin_runs SET finished_at=now() WHERE run_id=$1",
-                        &[&id],
-                    )
-                    .await?;
+                    finish_and_notify(&tx, &id).await?;
                     continue;
                 }
             };
@@ -522,41 +553,53 @@ impl Runs<'_> {
                 &[&id, &encode_snapshot(&run)?],
             )
             .await?;
-            tx.execute(
-                "UPDATE dc_admin_runs SET finished_at=now() WHERE run_id=$1",
-                &[&id],
-            )
-            .await?;
+            finish_and_notify(&tx, &id).await?;
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    pub(crate) async fn has_live_runs(&self, project: &str) -> Result<bool, Failure> {
+        let db = self.0.pool(project)?.get().await?;
+        let row = db
+            .query_one(
+                "SELECT EXISTS (SELECT FROM dc_runs
+             WHERE failure IS NULL AND run_phase IN ('running','draining'))",
+                &[],
+            )
+            .await?;
+        Ok(row.get(0))
+    }
+
+    pub(crate) async fn cleanup_artifacts(&self, project: &str) -> Result<u64, Failure> {
+        let db = self.0.pool(project)?.get().await?;
+        let removed = db
+            .execute(
+                "DELETE FROM dc_run_artifacts AS artifact
+             USING (SELECT run_id, key FROM dc_run_artifacts a
+                 JOIN dc_runs r ON r.id=a.run_id
+                 WHERE r.created_at < clock_timestamp() - interval '1 hour'
+                   AND (r.failure IS NOT NULL OR r.run_phase='finished')
+                 LIMIT 256) expired
+             WHERE artifact.run_id=expired.run_id AND artifact.key=expired.key",
+                &[],
+            )
+            .await?;
+        Ok(removed)
     }
 
     /// Revisit committed ready work after a lost delivery or acknowledgment.
     /// A live attempt owns its work until the database lease expires.
     pub(crate) async fn recover_ready(&self, project: &str) -> Result<Vec<Event>, Failure> {
         let mut db = self.0.pool(project)?.get().await?;
-        db.execute(
-            "DELETE FROM dc_run_artifacts AS artifact
-             USING (SELECT run_id, key FROM dc_run_artifacts a
-                 JOIN dc_runs r ON r.id=a.run_id
-                 WHERE r.created_at < clock_timestamp() - interval '1 hour'
-                   AND (r.failure IS NOT NULL OR (r.snapshot->>'termination' IS NOT NULL
-                       AND NOT jsonb_path_exists(r.snapshot, '$.pending_finalizers ? (@ > 0)')))
-                 LIMIT 256) expired
-             WHERE artifact.run_id=expired.run_id AND artifact.key=expired.key",
-            &[],
-        ).await?;
         let tx = db.transaction().await?;
         let rows = tx
             .query(
                 "WITH due AS (
                 SELECT id FROM dc_runs
-                WHERE failure IS NULL AND (recovery_after IS NULL OR recovery_after<=clock_timestamp()) AND (
-                    (snapshot->>'termination' IS NULL AND (deadline_at IS NULL OR deadline_at>clock_timestamp()))
-                    OR (snapshot#>>'{termination,drain}'='true'
-                        AND jsonb_path_exists(snapshot, '$.pending_finalizers ? (@ > 0)'))
-                )
+                WHERE failure IS NULL AND run_phase IN ('running','draining')
+                  AND (recovery_after IS NULL OR recovery_after<=statement_timestamp())
+                  AND (run_phase='draining' OR deadline_at IS NULL OR deadline_at>clock_timestamp())
                 ORDER BY recovery_after NULLS FIRST,id LIMIT 8 FOR UPDATE SKIP LOCKED
              )
              UPDATE dc_runs r SET recovery_after=clock_timestamp()+interval '20 seconds'
@@ -604,7 +647,7 @@ impl Runs<'_> {
             tx.execute(
                 "WITH cancelled AS (
                      UPDATE dc_runs SET failure='Cancelled' WHERE id=$1 AND failure IS NULL
-                       AND snapshot->>'termination' IS NULL RETURNING id
+                       AND run_phase='running' RETURNING id, pg_notify('dc_wakeup','run:' || id)
                  )
                  UPDATE dc_admin_runs SET finished_at=now() WHERE run_id IN (SELECT id FROM cancelled)",
                 &[&id],
@@ -638,7 +681,7 @@ impl Runs<'_> {
             SELECT id,created_at,request->>'query' AS query,request->>'source' AS source,request->>'effort' AS effort,
               CASE WHEN failure='Cancelled' THEN 'cancelled'
                    WHEN failure IS NOT NULL OR snapshot#>>'{{termination,result,context_error}}' IS NOT NULL THEN 'error'
-                   WHEN snapshot->>'termination' IS NOT NULL THEN 'ok' ELSE 'running' END AS status,
+                   WHEN run_phase<>'running' THEN 'ok' ELSE 'running' END AS status,
               COALESCE(failure,snapshot#>>'{{termination,result,context_error}}') AS error, false AS legacy
               FROM dc_runs WHERE request IS NOT NULL AND NOT EXISTS (
                 SELECT 1 FROM dc_admin_runs a JOIN dc_admin_deleted_runs d ON d.number=a.number WHERE a.run_id=dc_runs.id
@@ -740,7 +783,7 @@ impl Runs<'_> {
             .execute(
                 "WITH cancelled AS (
                     UPDATE dc_runs SET failure='Cancelled' WHERE id=$1 AND request IS NOT NULL
-                    AND failure IS NULL AND snapshot->>'termination' IS NULL RETURNING id
+                    AND failure IS NULL AND run_phase='running' RETURNING id, pg_notify('dc_wakeup','run:' || id)
                 )
                 UPDATE dc_admin_runs SET finished_at=now() WHERE run_id IN (SELECT id FROM cancelled)",
                 &[&id],
@@ -786,10 +829,34 @@ impl Runs<'_> {
     }
 
     pub async fn published(&self, entry: &Entry) -> Result<(), Failure> {
-        let db = self.0.pool(&entry.project)?.get().await?;
-        db.execute("UPDATE dc_entry_outbox SET published_at=now()
-                    WHERE run_id=$1 AND event_id=$2 AND published_at IS NULL",
-            &[&entry.run, &entry.event.id]).await?;
+        self.mark_published(&entry.project, &[entry]).await
+    }
+
+    pub(crate) async fn mark_published(
+        &self,
+        project: &str,
+        entries: &[&Entry],
+    ) -> Result<(), Failure> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        if entries.iter().any(|entry| entry.project != project) {
+            return Err("Mixed projects in outbox acknowledgment".into());
+        }
+        let runs: Vec<_> = entries.iter().map(|entry| entry.run.as_str()).collect();
+        let events: Vec<_> = entries
+            .iter()
+            .map(|entry| entry.event.id.as_str())
+            .collect();
+        let db = self.0.pool(project)?.get().await?;
+        let statement = db
+            .prepare_cached(
+                "UPDATE dc_entry_outbox o SET published_at=now()
+             FROM unnest($1::text[], $2::text[]) AS ack(run_id,event_id)
+             WHERE o.run_id=ack.run_id AND o.event_id=ack.event_id AND o.published_at IS NULL",
+            )
+            .await?;
+        db.execute(&statement, &[&runs, &events]).await?;
         Ok(())
     }
 }

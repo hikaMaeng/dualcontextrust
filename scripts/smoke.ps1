@@ -160,7 +160,7 @@ function Get-RunValue([string]$Sql) {
 }
 
 function Test-Restart($Docs) {
-    # Freeze workers until the outbox confirms the request is in the journal.
+    # Freeze workers until the outbox confirms Ruvent accepted the request in memory.
     $marker = [Guid]::NewGuid().ToString('D')
     $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Post, "$api/$Project/augment")
     $request.Headers.Add('X-DualContext-Invocation', $marker)

@@ -16,12 +16,9 @@ pub(super) fn start_worker(database: Arc<Database>) {
         let mut running = BTreeMap::new();
         loop {
             running.retain(|_, task: &mut tokio::task::JoinHandle<()>| !task.is_finished());
-            let projects: BTreeSet<String> = database
-                .project_ids()
-                .into_iter()
-                .map(|id| id.to_string())
-                .collect();
-            for project in projects {
+            // A wakeup may arrive while the previous task is still finishing.
+            let retry = if running.is_empty() { 30 } else { 2 };
+            for project in database.project_ids() {
                 if running.contains_key(&project) {
                     continue;
                 }
@@ -37,7 +34,11 @@ pub(super) fn start_worker(database: Arc<Database>) {
                 });
                 running.insert(project, task);
             }
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(retry),
+                database.dataset_queued.notified(),
+            )
+            .await;
         }
     });
 }
@@ -93,6 +94,8 @@ async fn work(database: &Database, project: &str) -> DataResult<()> {
         )
         .await?;
     }
+    // Another build may have queued while this one ran.
+    database.dataset_queued.notify_one();
     Ok(())
 }
 

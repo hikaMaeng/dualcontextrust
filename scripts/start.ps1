@@ -57,7 +57,7 @@ try {
         $running += @(Invoke-Docker ps -q @legacyFilters --filter $filter)
     }
     if ($running.Count) {
-        # Release the old PostgreSQL and Ruvent volume mounts before starting their replacements.
+        # Release the old mounts before reattaching PostgreSQL.
         Invoke-Docker @compose stop app
         Invoke-Docker stop @running
     }

@@ -129,20 +129,48 @@ async fn workflow_contract_with_postgres() {
     assert_eq!(db.query_one("SELECT count(*) FROM dc_runs", &[]).await.unwrap().get::<_, i64>(0), 0);
     let runs = Runs(&database);
     let transport = Transport::new(ruvent_contract::Channel::new()).unwrap();
-    let gates = binding("gates").with_gate_plan(GatePlan {
-        handlers: [("first".into(), binding("first")), ("second".into(), binding("second"))].into(),
-        effects: [("audit".into(), binding("audit"))].into(),
-    }).unwrap();
-    let workflow = plan([
-        ("start".into(), node(&["left", "right"], Some(60_000), "body", gates, &["stop"])),
-        ("stop".into(), node(&["complete"], None, "body", binding("stop"), &[])),
-    ].into());
+    let gates = binding("gates")
+        .with_gate_plan(GatePlan {
+            handlers: [
+                ("first".into(), binding("first")),
+                ("second".into(), binding("second")),
+            ]
+            .into(),
+            effects: [("audit".into(), binding("audit"))].into(),
+        })
+        .unwrap();
+    let workflow = plan(
+        [
+            (
+                "start".into(),
+                node(&["left", "right"], Some(60_000), "body", gates, &["stop"]),
+            ),
+            (
+                "stop".into(),
+                node(&["complete"], None, "body", binding("stop"), &[]),
+            ),
+        ]
+        .into(),
+    );
+    assert!(!runs.has_live_runs(PROJECT).await.unwrap());
+    let wake = tokio::sync::Notify::new();
+    let notifications = database.watch_entries(PROJECT, &wake);
+    tokio::pin!(notifications);
+    tokio::select! {
+        _ = &mut notifications => panic!("listener stopped"),
+        result = tokio::time::timeout(Duration::from_secs(3), wake.notified()) => result.expect("initial subscription"),
+    }
     let (left_id, duplicate_id) = tokio::join!(
         runs.admit(&transport, workflow.clone(), "first-run".into(), "start", message("left-1", "left"), Some("invocation"), 300),
         runs.admit(&transport, workflow.clone(), "duplicate-run".into(), "start", message("left-1", "left"), Some("invocation"), 300),
     );
     let id = left_id.unwrap();
     assert_eq!(duplicate_id.unwrap(), id);
+    tokio::select! {
+        _ = &mut notifications => panic!("listener stopped"),
+        result = tokio::time::timeout(Duration::from_secs(3), wake.notified()) => result.expect("committed outbox insert"),
+    }
+    assert!(runs.has_live_runs(PROJECT).await.unwrap());
     let artifacts = database.run_artifacts(PROJECT, &id).unwrap().unwrap();
     artifacts.insert_many(&[("test-vector".into(), json!([1, 2])), ("test-source".into(), json!({"title": "sample"}))]).await.unwrap();
     artifacts.insert("test-vector", &json!([3])).await.unwrap();
@@ -174,11 +202,15 @@ async fn workflow_contract_with_postgres() {
     altered.value = json!("different content");
     assert!(matches!(runs.register_input(&transport, PROJECT, &id, "start", altered).await
         .unwrap_err().downcast_ref::<AppError>(), Some(AppError::Conflict(_))));
+    assert!(runs.mark_published("other", &[&left]).await.is_err());
     runs.published(&left).await.unwrap();
     let pending = runs.pending(PROJECT).await.unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].event, right);
-    runs.published(&pending[0]).await.unwrap();
+    runs.mark_published(PROJECT, &[&left, &pending[0]])
+        .await
+        .unwrap();
+    assert!(runs.pending(PROJECT).await.unwrap().is_empty());
 
     let body = advance(&runs, &transport, &right).await.remove(0);
     let gates = advance(&runs, &transport, &body).await;
@@ -193,6 +225,14 @@ async fn workflow_contract_with_postgres() {
     assert_eq!(runs.result(PROJECT, &id).await.unwrap(), Some(json!("done")));
 
     db.execute("UPDATE dc_runs SET deadline_at=clock_timestamp()-interval '1 second', recovery_after=clock_timestamp()-interval '1 second' WHERE id=$1", &[&id]).await.unwrap();
+    db.execute(
+        "UPDATE dc_runs SET created_at=now()-interval '2 hours' WHERE id=$1",
+        &[&id],
+    )
+    .await
+    .unwrap();
+    assert!(runs.has_live_runs(PROJECT).await.unwrap());
+    assert_eq!(runs.cleanup_artifacts(PROJECT).await.unwrap(), 0);
     let Claim::Ready { work, attempt } = runs.claim(&gates[1], 0).await.unwrap() else {
         panic!("normal stop should allow a finalizer after the application deadline")
     };
@@ -217,6 +257,8 @@ async fn workflow_contract_with_postgres() {
     }
     assert_eq!(stored.result(), Some(&json!("done")));
     assert!(!stored.drains_finalizers());
+    assert!(!runs.has_live_runs(PROJECT).await.unwrap());
+    assert_eq!(runs.cleanup_artifacts(PROJECT).await.unwrap(), 2);
 
     let inline = InlineGraph::new(database.clone(), Arc::new(ContextExecutor::new(database.clone())), 1).unwrap();
     let inline_plan = plan([("start".into(), node(

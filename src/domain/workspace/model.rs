@@ -197,6 +197,8 @@ impl Models {
         inputs: &[String],
         model: Option<&str>,
     ) -> Result<Vec<Vec<f64>>, AppError> {
+        use unicode_normalization::UnicodeNormalization;
+        let inputs: Vec<String> = inputs.iter().map(|s| s.nfc().collect()).collect();
         let endpoint = &self.ai.embedding;
         let model = model
             .filter(|name| !name.is_empty())
@@ -594,10 +596,30 @@ fn address(endpoint: &Endpoint, action: &str) -> Result<String, AppError> {
         return Err(model_error("Model server is not configured"));
     }
     validate_endpoint(&endpoint.base_url)?;
-    Ok(format!(
-        "{}/{action}",
-        endpoint.base_url.trim_end_matches('/')
-    ))
+    // Keep the published embedding identity and credentials intact after migration.
+    let base = endpoint.base_url.trim_end_matches('/');
+    let base = model_transport(
+        base,
+        std::env::var("DC_LEGACY_MODEL_LOOPBACK").as_deref() == Ok("true"),
+    );
+    Ok(format!("{base}/{action}"))
+}
+
+fn model_transport(base: &str, local: bool) -> &str {
+    if local && base == "http://host.docker.internal:18180/v1" {
+        "http://127.0.0.1:18180/v1"
+    } else {
+        base
+    }
+}
+
+#[test]
+fn legacy_model_transport_is_opt_in_and_exact() {
+    let legacy = "http://host.docker.internal:18180/v1";
+    assert_eq!(model_transport(legacy, true), "http://127.0.0.1:18180/v1");
+    assert_eq!(model_transport(legacy, false), legacy);
+    let other = "http://host.docker.internal:18180/v10";
+    assert_eq!(model_transport(other, true), other);
 }
 
 async fn response(request: reqwest::RequestBuilder) -> Result<Value, AppError> {

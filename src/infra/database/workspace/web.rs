@@ -578,11 +578,17 @@ pub(super) async fn resolve_public(
 }
 
 fn client() -> Result<Client, AppError> {
-    Client::builder()
-        .timeout(Duration::from_secs(20))
-        .redirect(reqwest::redirect::Policy::none())
-        .user_agent("Mozilla/5.0 (compatible; DualContext)")
-        .build()
+    static CLIENT: std::sync::OnceLock<reqwest::Result<Client>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            Client::builder()
+                .timeout(Duration::from_secs(20))
+                .redirect(reqwest::redirect::Policy::none())
+                .user_agent("Mozilla/5.0 (compatible; DualContext)")
+                .build()
+        })
+        .as_ref()
+        .cloned()
         .map_err(|_| unavailable("Could not create web client"))
 }
 

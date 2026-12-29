@@ -47,7 +47,9 @@ pub async fn project_control(shutdown: impl Future<Output = ()>) -> Result<(), F
     admin
         .query_one("SELECT pg_advisory_lock(718472102)", &[])
         .await?;
-    tokio::pin!(shutdown);
+    let wake = tokio::sync::Notify::new();
+    let changes = super::listen(settings.catalog_config(), &wake, None);
+    tokio::pin!(changes, shutdown);
     loop {
         let row = admin
             .query_opt(
@@ -89,7 +91,9 @@ pub async fn project_control(shutdown: impl Future<Output = ()>) -> Result<(), F
         } else {
             tokio::select! {
                 _ = &mut shutdown => return Ok(()),
-                _ = tokio::time::sleep(Duration::from_millis(300)) => {}
+                _ = &mut changes => unreachable!(),
+                _ = wake.notified() => {}
+                _ = tokio::time::sleep(Duration::from_secs(15)) => {}
             }
         }
     }
@@ -97,7 +101,7 @@ pub async fn project_control(shutdown: impl Future<Output = ()>) -> Result<(), F
 
 async fn connect(settings: &Settings, password: &str) -> Result<Client, Failure> {
     let (admin, connection) = settings
-        .connect_as("postgres", "postgres", password)
+        .connect_as(&settings.catalog_database, "postgres", password)
         .connect(NoTls)
         .await?;
     tokio::spawn(async move {
@@ -138,8 +142,18 @@ async fn provision_project(
         if migrated {
             return Err(format!("Missing restored project database {database_name}").into());
         }
+        // Character classification belongs to the database server, not the client.
+        let windows: bool = admin
+            .query_one("SELECT version() ILIKE '%windows%'", &[])
+            .await?
+            .get(0);
+        let locale = if windows {
+            " TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'English_United States.1252'"
+        } else {
+            ""
+        };
         admin
-            .batch_execute(&format!("CREATE DATABASE {db_name}"))
+            .batch_execute(&format!("CREATE DATABASE {db_name}{locale}"))
             .await?;
     }
     admin

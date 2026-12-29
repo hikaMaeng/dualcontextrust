@@ -1,7 +1,7 @@
 WITH input AS MATERIALIZED (
     SELECT array_agg(term) AS terms,
            string_agg(array_to_tsvector(ARRAY[term])::text, ' | ')::tsquery AS query
-    FROM unnest(tsvector_to_array(to_tsvector('public.korean'::regconfig, $1))) AS terms(term)
+    FROM unnest(tsvector_to_array(to_tsvector('public.korean'::regconfig, public.dc_search_text($1)))) AS terms(term)
 ), {documents_and_corpus}, matches AS MATERIALIZED (
     SELECT d.id, d.length, token.lexeme AS term, cardinality(token.positions) AS tf
     FROM input JOIN documents AS d ON d.lexemes @@ input.query
@@ -17,8 +17,19 @@ WITH input AS MATERIALIZED (
     WHERE m.tf > 0
     GROUP BY m.id
     ORDER BY score DESC, m.id
-    LIMIT $2
+    LIMIT GREATEST($2::bigint,32)
 )
 SELECT {select}, scores.score
 FROM scores JOIN {from} USING (id)
-ORDER BY scores.score DESC, id
+-- MeCab splits Korean compounds. Keep BM25 scores intact and rerank a
+-- bounded candidate set for exact titles with or without a case particle.
+ORDER BY scores.score * CASE WHEN char_length(title::text) BETWEEN 3 AND 32
+    AND normalize(title::text, NFC) COLLATE "C" ~ '^[가-힣]+$'
+    AND EXISTS (
+        SELECT FROM regexp_split_to_table(public.dc_search_text($1) COLLATE "C", '[^가-힣A-Za-z0-9]+') w
+        WHERE starts_with(w, normalize(title::text, NFC))
+          AND substr(w, char_length(normalize(title::text, NFC)) + 1) IN (
+              '', '이란', '란', '이라는', '라는', '인가요', '인가', '은', '는', '이', '가',
+              '을', '를', '의', '에', '에서', '으로', '로', '과', '와', '도', '만', '부터', '까지')
+    ) THEN 2.0 ELSE 1.0 END DESC, scores.score DESC, id
+LIMIT $2

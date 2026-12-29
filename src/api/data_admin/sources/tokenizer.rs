@@ -136,13 +136,14 @@ pub(in crate::api::data_admin) struct TokenizerProcess {
 
 impl TokenizerProcess {
     fn start(bytes: &[u8]) -> std::io::Result<Self> {
-        let mut child = Command::new("python3")
-            .args(["-u", "-c", PYTHON_TOKENIZER])
-            .env("TOKENIZERS_PARALLELISM", "false")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
+        let mut child =
+            Command::new(std::env::var_os("DC_PYTHON").unwrap_or_else(|| "python3".into()))
+                .args(["-u", "-c", PYTHON_TOKENIZER])
+                .env("TOKENIZERS_PARALLELISM", "false")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()?;
         let input = child
             .stdin
             .take()

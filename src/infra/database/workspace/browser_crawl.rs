@@ -60,12 +60,18 @@ pub(super) async fn render(page: &Url) -> Result<Option<RenderedPage>, AppError>
     else {
         return Ok(None);
     };
-    let client = Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(60))
-        .build()
+    static CLIENT: std::sync::OnceLock<reqwest::Result<Client>> = std::sync::OnceLock::new();
+    let client = CLIENT
+        .get_or_init(|| {
+            Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(3))
+                .timeout(Duration::from_secs(60))
+                .build()
+        })
+        .as_ref()
+        .cloned()
         .map_err(|_| unavailable("The crawler client could not start"))?;
     let mut response = client
         .post("http://127.0.0.1:11235/crawl")

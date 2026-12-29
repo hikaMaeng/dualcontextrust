@@ -44,6 +44,15 @@ CREATE INDEX IF NOT EXISTS dataset_builds_dataset ON dataset_builds (dataset_id,
 CREATE INDEX IF NOT EXISTS dc_dataset_builds_open ON dataset_builds (id)
     WHERE dc_native AND status NOT IN ('ready','failed','cancelled');
 
+-- Import scripts also enqueue builds directly in the project database.
+CREATE OR REPLACE FUNCTION dc_notify_build() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_notify('dc_wakeup', 'dataset');
+    RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER dc_build_inserted AFTER INSERT ON dataset_builds
+    FOR EACH ROW WHEN (NEW.dc_native AND NEW.status='queued') EXECUTE FUNCTION dc_notify_build();
+
 CREATE TABLE IF NOT EXISTS dc_dataset_bm25_corpus (
     build_id integer PRIMARY KEY REFERENCES dataset_builds(id) ON DELETE CASCADE,
     n bigint NOT NULL DEFAULT 0,
@@ -59,6 +68,10 @@ CREATE TABLE IF NOT EXISTS dc_dataset_bm25_chunks (
 );
 
 CREATE INDEX IF NOT EXISTS dc_dataset_bm25_lexemes ON dc_dataset_bm25_chunks USING gin (lexemes);
+-- Drop only cached lexical data built before Unicode normalization.
+ALTER TABLE dc_dataset_bm25_corpus ADD COLUMN IF NOT EXISTS analyzer_version integer;
+DELETE FROM dc_dataset_bm25_corpus WHERE analyzer_version IS NULL;
+ALTER TABLE dc_dataset_bm25_corpus ALTER COLUMN analyzer_version SET DEFAULT 2;
 
 DO $$
 BEGIN
