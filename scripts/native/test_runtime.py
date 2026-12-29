@@ -101,7 +101,7 @@ def main(args):
     cid = cmd("docker", "run", "--rm", "-d", "--name", name,
               "--tmpfs", "/var/lib/postgresql/data", "-e", "POSTGRES_PASSWORD",
               "-e", "POSTGRES_INITDB_ARGS", "-p", "127.0.0.1::5432", args.image,
-              *(["postgres", "-c", "shared_preload_libraries=pg_stat_statements"] if args.measure else []))
+              *(["postgres", "-c", "shared_preload_libraries=pg_stat_statements"] if args.measure or args.io else []))
     try:
         env["DC_PG_PORT"] = cmd("docker", "port", cid, "5432/tcp").split(":")[-1]
         wait_for(lambda: sp.call(["docker", "exec", cid, "pg_isready", "-h", "127.0.0.1",
@@ -109,8 +109,16 @@ def main(args):
         cmd("docker", "exec", "-u", "postgres", cid, "createdb", "dualcontext_control")
         cmd(EXE, "provision")
         cmd(EXE, "provision")
+        if args.io:
+            from test_io import exercise
+            db("CREATE EXTENSION IF NOT EXISTS pg_stat_statements")
+            exercise(EXE, run, env, base, start, stop, request, db, wait_for)
+            return  # This focused test must not issue a deployment receipt.
         sp.run(["cargo", "test", "--locked", "--offline", "--quiet", "workflow_contract_with_postgres",
                 "--", "--ignored"], cwd=ROOT, env=env, check=True)
+        if args.long_stream:
+            sp.run(["cargo", "test", "--locked", "--offline", "--quiet", "model_stream_with_postgres",
+                    "--", "--ignored"], cwd=ROOT, env=dict(env, DC_MODEL_CONCURRENCY="1"), check=True)
         if args.measure:
             env["DC_PROJECT_ACTIVE_RUNS"] = "16"
             db("CREATE EXTENSION IF NOT EXISTS pg_stat_statements")
@@ -198,5 +206,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--image", required=True, help="PostgreSQL 17 image with vector and textsearch_ko")
     parser.add_argument("--hold", action="store_true", help="Keep UI open until a finish file appears")
+    parser.add_argument("--io", action="store_true", help="Only run the isolated IO regression suite")
+    parser.add_argument("--long-stream", action="store_true", help="Verify a 150 second model lease")
     parser.add_argument("--measure", action="store_true", help="Measure latency and database calls on disposable data")
     main(parser.parse_args())

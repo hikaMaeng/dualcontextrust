@@ -27,11 +27,15 @@ fn stored_embedding(value: Value) -> Result<Vec<f64>, AppError> {
 }
 
 async fn reserve(
+    fallback: &Option<Arc<dyn crate::domain::ModelBudget>>,
     endpoint: &Endpoint,
     model: &str,
     tokens: u64,
 ) -> Result<Option<Box<dyn Send>>, AppError> {
-    let budget = MODEL_BUDGET.try_with(Arc::clone).ok();
+    let budget = MODEL_BUDGET
+        .try_with(Arc::clone)
+        .ok()
+        .or_else(|| fallback.clone());
     match budget {
         Some(budget) => budget
             .reserve(
@@ -47,6 +51,7 @@ async fn reserve(
 
 #[derive(Clone)]
 pub struct Models {
+    budget: Option<Arc<dyn crate::domain::ModelBudget>>,
     client: Client,
     ai: Ai,
     embedding_key: Arc<str>,
@@ -97,6 +102,7 @@ impl Models {
             .build()).as_ref()
             .map_err(|_| AppError::Internal("Could not create model client".into()))?.clone();
         Ok(Self {
+            budget: None,
             client,
             ai,
             embedding_key: embedding_key.into(),
@@ -112,6 +118,22 @@ impl Models {
                 router: None,
             },
         })
+    }
+
+    pub(crate) fn with_budget(
+        mut self,
+        budget: Option<Arc<dyn crate::domain::ModelBudget>>,
+    ) -> Self {
+        self.budget = budget;
+        self
+    }
+
+    pub(crate) fn history_key(&self, query: &str) -> String {
+        self.embedding_key(query, None)
+    }
+
+    pub(crate) fn history_profile(&self, dim: usize) -> String {
+        self.embedding_key(&format!("admin-history:nfc:v2:{dim}"), None)
     }
 
     pub(super) fn with_artifacts(mut self, artifacts: Option<Arc<dyn RunArtifacts>>) -> Self {
@@ -207,6 +229,7 @@ impl Models {
             return Err(model_error("Embedding model is not configured"));
         }
         let _permit = reserve(
+            &self.budget,
             endpoint,
             model,
             inputs
@@ -468,10 +491,11 @@ impl Models {
             if self.calls.is_some() {
                 requested["stream_options"] = json!({"include_usage":true});
             }
-            let permit = reserve(endpoint, &endpoint.model, tokens).await?;
+            let permit = reserve(&self.budget, endpoint, &endpoint.model, tokens).await?;
             let response = self.post_chat(&address, &requested).await?;
             if self.calls.is_some() && response.status() == reqwest::StatusCode::BAD_REQUEST {
-                let reason = response.text().await.unwrap_or_default();
+                let bytes = bounded_body(response, 64 * 1024).await?;
+                let reason = String::from_utf8_lossy(&bytes);
                 if reason.contains("stream_options") || reason.contains("include_usage") {
                     self.record(CallResult {
                         kind: "chat",
@@ -489,7 +513,7 @@ impl Models {
                     time = Instant::now();
                     at = telemetry::now();
                     drop(permit);
-                    let _permit = reserve(endpoint, &endpoint.model, tokens).await?;
+                    let _permit = reserve(&self.budget, endpoint, &endpoint.model, tokens).await?;
                     return receive_chat(self.post_chat(&address, &body).await?).await;
                 }
                 return Err(model_error("Model server returned HTTP 400"));
@@ -650,10 +674,30 @@ fn successful(response: reqwest::Response) -> Result<reqwest::Response, AppError
     Ok(response)
 }
 
-async fn json_body(response: reqwest::Response) -> Result<Value, AppError> {
-    response
-        .json()
+async fn bounded_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, AppError> {
+    let too_large = || model_error("Model response exceeds size limit");
+    if response.content_length().is_some_and(|n| n > limit as u64) {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
+        .map_err(|_| model_error("Could not read model response"))?
+    {
+        if chunk.len() > limit - body.len() {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+async fn json_body(response: reqwest::Response) -> Result<Value, AppError> {
+    let bytes = bounded_body(response, 32 * 1024 * 1024).await?;
+    tokio::task::spawn_blocking(move || serde_json::from_slice(&bytes))
+        .await
+        .map_err(|_| model_error("Model response parsing failed"))?
         .map_err(|_| model_error("Model server returned invalid JSON"))
 }
 

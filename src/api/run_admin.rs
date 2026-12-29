@@ -1,5 +1,6 @@
 mod composition;
 mod format;
+mod history;
 mod plans;
 mod records;
 
@@ -20,6 +21,7 @@ use std::sync::Arc;
 struct State {
     db: Arc<Database>,
     app: Arc<dyn Application>,
+    shared: Arc<records::Shared>,
 }
 
 struct AdminError(StatusCode, String);
@@ -113,5 +115,9 @@ pub(super) fn routes(db: Arc<Database>, app: Arc<dyn Application>) -> Router {
             "/projects/{project}/api/admin/runs/{id}/cancel",
             post(records::cancel),
         )
-        .with_state(State { db, app })
+        .with_state(State {
+            db,
+            app,
+            shared: Arc::default(),
+        })
 }

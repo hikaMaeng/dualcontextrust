@@ -49,10 +49,13 @@ $env:PYTHONUTF8 = '1'
 ```powershell
 cargo test --locked
 cargo build --release --locked
+python scripts/native/test_runtime.py --image ai4-lab/pgvector-ko:pg17 --io
 python scripts/native/test_runtime.py --image ai4-lab/pgvector-ko:pg17 --hold
 ```
 
-각 명령이 성공한 뒤 다음 명령을 실행한다. 시험은 임시 DB를 루프백에서 열고 초기화를 두 번 실행한다. DB 통합 시험과 HTTP·MCP 호출을 검사한다. 워커가 받기 전에 Ruvent를 강제 종료하고 같은 실행 ID로 복구되는지도 검사한다.
+각 명령이 성공한 뒤 다음 명령을 실행한다. `--io`에는 Python requests가 필요하다. 임시 모델 서버로 실행 이력 검색과 크기 초과 응답, Ruvent 중단 중 기한 만료, 데이터셋 일괄 저장과 웹 재시작을 검사한다. 이 시험은 배포용 확인서를 발급하지 않는다. 일반 실행에 `--long-stream`을 붙이면 150초짜리 응답 중 모델 동시 사용 한도도 검사한다.
+
+일반 시험은 임시 DB를 루프백에서 열고 초기화를 두 번 실행한다. DB 통합 시험과 HTTP·MCP 호출을 검사한다. 워커가 받기 전에 Ruvent를 강제 종료하고 같은 실행 ID로 복구되는지도 검사한다.
 
 `--hold`를 쓰면 Chrome에서 출력된 로컬 주소를 확인할 시간이 15분 주어진다. 화면을 확인한 뒤 별도 PowerShell에서 아래 명령의 이름을 출력된 시험 이름으로 바꿔 실행한다. 시험 프로세스가 정상 종료하면 임시 DB 컨테이너를 제거하고 `target/native-test/passed.json`에 실행 파일 해시와 시험 결과를 남긴다.
 
@@ -64,12 +67,12 @@ New-Item -Type File -Path 'target/native-test/dc-native-test-시험이름/finish
 
 ## 재배포와 복구
 
-사용자가 지정한 단계만 개발 PC에서 실행한다. SSH의 `gf` 호스트 키를 먼저 확인한다. 아래 명령은 기존 GF 네이티브 설치의 Rust 실행 파일 교체에만 쓴다. GF에 소스 저장소를 복사하지 않는다. 모드를 생략하면 실행을 거부한다.
+사용자가 지정한 단계만 개발 PC에서 실행한다. SSH의 `gf` 호스트 키를 먼저 확인한다. 아래 명령은 기존 GF 네이티브 설치의 Rust 실행 파일과 브라우저 크롤러를 함께 교체할 때 쓴다. GF에 소스 저장소를 복사하지 않는다. 모드를 생략하면 실행을 거부한다.
 
 | 명령 | 실행 범위 |
 | --- | --- |
 | `python scripts/native/deploy_gf.py -CheckOnly` | 개발 PC에서 깨끗한 main, 원격 커밋, 잠금 파일, 빌드와 시험 해시를 확인한다. GF에는 접속하지 않는다. |
-| `python scripts/native/deploy_gf.py -Prepare` | 검증한 실행 파일, 운영 스크립트와 안내서, 해시 목록을 GF에 전송한다. 임시 루프백 포트에서 후보 Ruvent의 기동을 확인하고 종료한다. |
+| `python scripts/native/deploy_gf.py -Prepare` | 검증한 실행 파일, 크롤러, 운영 스크립트와 안내서, 해시 목록을 GF에 전송한다. 임시 루프백 포트에서 후보 Ruvent의 기동을 확인하고 종료한다. |
 | `python scripts/native/deploy_gf.py -StageOnly` | 기존 후보 파일을 다시 전송한다. |
 | `python scripts/native/deploy_gf.py -CheckCandidate` | 올려 둔 후보의 해시와 기동, 기존 서비스의 공개 응답을 확인한다. |
 | `python scripts/native/deploy_gf.py -Deploy` | 같은 후보가 Ready인지 다시 확인한 뒤 백업하고 운영을 전환한다. |
@@ -77,8 +80,8 @@ New-Item -Type File -Path 'target/native-test/dc-native-test-시험이름/finish
 
 배포 요청을 받으면 게시한 커밋에 맞는 후보를 재사용한다. 후보가 없으면 준비한다. 준비만 요청받았다면 Ready에서 종료한다. 배포한 뒤 추가한 수정은 새 지시를 기다린다.
 
-1. 전환 도구는 진행 중인 실행과 자료 구축, 관리 작업을 검사한다. 관리 DB와 준비된 프로젝트 DB를 각각 덤프하고 목록을 읽어 확인한다. 실행 파일과 설정도 `recovery` 아래에 보관한다. 덤프 목록 검사는 별도 DB 복원 시험과 구분한다.
-2. 웹, 워커, 컨트롤러, Ruvent 순으로 멈추고 실행 파일을 교체한다. Ruvent부터 역순으로 시작한다. 시작 또는 공개 상태 확인이 실패하면 이전 실행 파일과 설정을 복구한다. 복구가 중단되면 배포 상태와 로그를 확인하고 해당 백업에서 복원한다. 기존 저널은 구버전 복구용으로 보관한다.
+1. 전환 도구는 진행 중인 실행과 자료 구축, 관리 작업을 검사한다. 관리 DB와 준비된 프로젝트 DB를 각각 덤프하고 목록을 읽어 확인한다. 실행 파일과 크롤러, 설정도 `recovery` 아래에 보관한다. 덤프 목록 검사는 별도 DB 복원 시험과 구분한다.
+2. 웹을 멈춰 새 요청을 차단한 뒤 진행 중인 작업을 다시 확인한다. 워커와 컨트롤러, Ruvent를 멈춘 후 마지막으로 크롤러를 중지한다. 크롤러와 실행 파일을 함께 교체한다. 크롤러가 인증 없는 요청에 401을 반환하는지 확인하고 Ruvent부터 역순으로 시작한다. 시작 또는 공개 상태 확인이 실패하면 이전 크롤러와 실행 파일, 설정을 함께 복구한다. 복구가 중단되면 배포 상태와 로그를 확인하고 해당 백업에서 복원한다. 기존 저널은 구버전 복구용으로 보관한다.
 3. 공개 주소에서 Chrome으로 프로젝트를 열고 HTTP·MCP 인용과 한국어 검색을 시험한다. NAS 동기화와 PDFit 응답도 확인한다. 단계별 시간과 결과는 개발 PC의 `target/gf-releases/커밋전체값` 아래에 남긴다.
-4. UI, 크롤러, 스키마는 이 도구가 교체하지 않는다. 스키마 변경은 사전에 별도 DB에서 복원과 적용을 시험한다. 작업을 멈추고 백업한 뒤 `secrets\native.json`의 환경 변수와 관리자 비밀번호를 해당 프로세스에만 설정하고 `bin\dualcontextrust.exe provision`을 실행한다. 공용 PostgreSQL 서비스는 계속 가동한다.
+4. UI와 스키마는 이 도구가 교체하지 않는다. 스키마 변경은 사전에 별도 DB에서 복원과 적용을 시험한다. 작업을 멈추고 백업한 뒤 `secrets\native.json`의 환경 변수와 관리자 비밀번호를 해당 프로세스에만 설정하고 `bin\dualcontextrust.exe provision`을 실행한다. 공용 PostgreSQL 서비스는 계속 가동한다.
 5. 최초 이전 원본은 `recovery\20261229`에 있다. 복원 전에 `SHA256SUMS`를 대조한다. `source\postgres.dump`의 대상은 `dualcontext_control`이다. 공용 인스턴스의 `postgres` DB에 넣지 않는다. 전환 이후 변경분은 별도로 보존한다.

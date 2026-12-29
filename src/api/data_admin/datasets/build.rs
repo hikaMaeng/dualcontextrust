@@ -344,19 +344,28 @@ async fn run(database: &Database, project: &str, build: &Build) -> DataResult<()
             return Ok(());
         }
         let command=format!("INSERT INTO public.\"{table}\" (source_id,doc_id,chunk_index,title,body,token_count,content_hash,embedding,embedding_mrl)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8::text::vector,$9::text::vector) ON CONFLICT (doc_id,chunk_index) DO UPDATE SET source_id=excluded.source_id,
+            SELECT source,doc,idx,title,body,tokens,hash,full_vec::vector,short_vec::vector FROM
+            unnest($1::text[],$2::text[],$3::int[],$4::text[],$5::text[],$6::int[],$7::text[],$8::text[],$9::text[])
+            AS c(source,doc,idx,title,body,tokens,hash,full_vec,short_vec)
+            ON CONFLICT (doc_id,chunk_index) DO UPDATE SET source_id=excluded.source_id,
             title=excluded.title,body=excluded.body,token_count=excluded.token_count,content_hash=excluded.content_hash,embedding=excluded.embedding,embedding_mrl=excluded.embedding_mrl");
-        let statement = tx.prepare(&command).await?;
-        for (source, doc, index, title, body, tokens, hash, full, short) in complete {
-            tx.execute(
-                &statement,
+        let sources: Vec<_> = complete.iter().map(|c| c.0.as_str()).collect();
+        let docs: Vec<_> = complete.iter().map(|c| c.1.as_str()).collect();
+        let indices: Vec<_> = complete.iter().map(|c| c.2).collect();
+        let titles: Vec<_> = complete.iter().map(|c| c.3.as_str()).collect();
+        let bodies: Vec<_> = complete.iter().map(|c| c.4.as_str()).collect();
+        let tokens: Vec<_> = complete.iter().map(|c| c.5).collect();
+        let hashes: Vec<_> = complete.iter().map(|c| c.6.as_str()).collect();
+        let full: Vec<_> = complete.iter().map(|c| c.7.as_str()).collect();
+        let short: Vec<_> = complete.iter().map(|c| c.8.as_deref()).collect();
+        stored += tx
+            .execute(
+                &command,
                 &[
-                    source, doc, &index, title, body, &tokens, hash, &full, &short,
+                    &sources, &docs, &indices, &titles, &bodies, &tokens, &hashes, &full, &short,
                 ],
             )
-            .await?;
-            stored += 1;
-        }
+            .await? as i32;
         let report = usage.report();
         let last = batch
             .last()

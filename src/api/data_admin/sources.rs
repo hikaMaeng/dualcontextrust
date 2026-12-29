@@ -7,8 +7,8 @@ use crate::{
     infra::database::Database,
 };
 use axum::{
-    body::Bytes,
-    extract::{DefaultBodyLimit, Path, Query, State},
+    body::{to_bytes, Body},
+    extract::{Path, Query, State},
     http::StatusCode,
     routing::{delete, get, post, put},
     Json, Router,
@@ -29,15 +29,33 @@ pub(super) use tokenizer::TokenCounter;
 const FILE_LIMIT: usize = 100 * 1024 * 1024;
 const MAX_SOURCE_MEMORY: usize = 384 * 1024 * 1024;
 
+// Reserve worst-case bytes before polling a body, including chunked requests.
+static UPLOADS: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(MAX_SOURCE_MEMORY / FILE_LIMIT);
+static CONVERTERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+fn cleanup_due(project: &str) -> bool {
+    use std::{
+        collections::HashMap,
+        sync::{LazyLock, Mutex},
+        time::Instant,
+    };
+    static LAST: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Default::default);
+    let mut last = LAST.lock().unwrap();
+    last.retain(|_, when| when.elapsed().as_secs() < 600);
+    if last.contains_key(project) {
+        return false;
+    }
+    last.insert(project.to_owned(), Instant::now());
+    true
+}
+
 pub(super) fn routes() -> Router<Arc<Database>> {
     Router::new()
         .route("/dataset-folders", get(folders))
         .route("/dataset-tables", get(tables))
         .route("/datasets/preview", post(preview))
-        .route(
-            "/dataset-uploads",
-            put(upload).layer(DefaultBodyLimit::max(FILE_LIMIT)),
-        )
+        .route("/dataset-uploads", put(upload))
         .route("/dataset-uploads/{upload}", delete(delete_upload))
         .route(
             "/dataset-uploads/{upload}/files/{file}",
@@ -56,7 +74,7 @@ async fn upload(
     State(database): State<Arc<Database>>,
     Path(project): Path<String>,
     Query(query): Query<UploadQuery>,
-    body: Bytes,
+    body: Body,
 ) -> DataResult<(StatusCode, Json<Value>)> {
     if query.name.trim().is_empty() {
         return Err(source_error(
@@ -84,16 +102,49 @@ async fn upload(
             "Unsupported file format",
         )
     })?;
-    let hash = sha(&body);
+    let _permit = UPLOADS.try_acquire().map_err(|_| {
+        source_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "upload-busy",
+            "Upload capacity exhausted",
+        )
+    })?;
+    let body = tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        to_bytes(body, FILE_LIMIT),
+    )
+    .await
+    .map_err(|_| {
+        source_error(
+            StatusCode::REQUEST_TIMEOUT,
+            "upload-timeout",
+            "Upload timed out",
+        )
+    })?
+    .map_err(|_| {
+        source_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "invalid-upload",
+            "Invalid or oversized upload",
+        )
+    })?;
+    let (body, hash) = tokio::task::spawn_blocking(move || {
+        let hash = sha(&body);
+        (body, hash)
+    })
+    .await
+    .map_err(DataError::db)?;
     let bytes = body.as_ref();
     let mut db = connection(&database, &project).await?;
     let transaction = db.transaction().await?;
     transaction
         .query_one("SELECT pg_advisory_xact_lock(266804)", &[])
         .await?;
-    transaction.execute("DELETE FROM dc_dataset_uploads u WHERE upload_id IN (
+    if cleanup_due(&project) {
+        transaction.execute("DELETE FROM dc_dataset_uploads u WHERE upload_id IN (
         SELECT upload_id FROM dc_dataset_uploads GROUP BY upload_id HAVING max(updated_at)<now()-interval '24 hours'
     ) AND NOT EXISTS (SELECT 1 FROM datasets WHERE source->>'kind'='upload' AND source->>'uploadId'=u.upload_id)",&[]).await?;
+    }
     if existing
         && transaction
             .query_opt(
@@ -691,19 +742,22 @@ pub(super) async fn load_source(
                             "A Hugging Face data file exceeds the build size limit",
                         ));
                     }
+                    let permit = CONVERTERS.acquire().await.map_err(DataError::db)?;
                     let bytes = hf
                         .download(repo, &files.revision, &file.path, remaining)
                         .await?;
                     processed += bytes.len();
                     if let Some(format) = format_of(&file.path) {
-                        parse_source_file(
-                            &mut out,
-                            &file.path,
-                            format,
-                            &bytes,
+                        out = parse_async(
+                            permit,
+                            out,
+                            file.path.clone(),
+                            format.into(),
+                            bytes,
                             cap,
                             preview || explicit_cap,
-                        )?;
+                        )
+                        .await?;
                     }
                 }
                 if !preview {
@@ -725,6 +779,7 @@ pub(super) async fn load_source(
                     &[&id],
                 )
                 .await?;
+            drop(db);
             let mut processed = 0usize;
             let mut revision = vec![];
             if entries.is_empty() {
@@ -767,9 +822,10 @@ pub(super) async fn load_source(
                         return Err(chunk_limit());
                     }
                 }
-                let bytes: Vec<u8> = db.query_one("SELECT bytes FROM dc_dataset_uploads WHERE upload_id=$1 AND filename=$2 AND sha256=$3", &[&id,&path,&hash]).await?.get(0);
+                let permit = CONVERTERS.acquire().await.map_err(DataError::db)?;
+                let bytes: Vec<u8> = connection(database, project).await?.query_one("SELECT bytes FROM dc_dataset_uploads WHERE upload_id=$1 AND filename=$2 AND sha256=$3", &[&id,&path,&hash]).await?.get(0);
                 processed += bytes.len();
-                parse_source_file(&mut out, &path, &format, &bytes, limit, preview)?;
+                out = parse_async(permit, out, path, format, bytes, limit, preview).await?;
             }
             out.revision = json!({"kind":"files","files":revision});
         }
@@ -777,7 +833,9 @@ pub(super) async fn load_source(
             let root = source_root(project)?;
             let dir = bounded_folder(&root, source["path"].as_str().unwrap_or_default())?;
             let source = source.clone();
+            let permit = CONVERTERS.acquire().await.map_err(DataError::db)?;
             out = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
                 folder_source(&dir, &source, max_file_bytes, max_files, limit, preview)
             })
             .await
@@ -933,6 +991,24 @@ fn folder_source(
     Ok(out)
 }
 
+async fn parse_async(
+    permit: tokio::sync::SemaphorePermit<'static>,
+    mut out: SourceData,
+    path: String,
+    format: String,
+    bytes: Vec<u8>,
+    limit: usize,
+    preview: bool,
+) -> DataResult<SourceData> {
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        parse_source_file(&mut out, &path, &format, &bytes, limit, preview)?;
+        Ok(out)
+    })
+    .await
+    .map_err(DataError::db)?
+}
+
 fn parse_source_file(
     out: &mut SourceData,
     path: &str,
@@ -951,6 +1027,13 @@ fn parse_source_file(
                 .extend((0..rows.len().min(remaining)).map(|index| (path.to_owned(), index)));
             out.rows.extend(rows.into_iter().take(remaining));
             out.documents.extend(documents.into_iter().take(remaining));
+        }
+        Err("document converter timeout") => {
+            return Err(source_error(
+                StatusCode::GATEWAY_TIMEOUT,
+                "converter-timeout",
+                "Document converter timed out",
+            ));
         }
         Err(_) => {
             out.skipped += 1;

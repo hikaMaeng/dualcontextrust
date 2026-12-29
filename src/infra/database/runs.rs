@@ -509,6 +509,14 @@ impl Runs<'_> {
         Ok(run.result().cloned())
     }
 
+    pub(crate) async fn next_deadline(&self, project: &str) -> Result<Option<i64>, Failure> {
+        let row = self.0.pool(project)?.get().await?.query_one(
+            "SELECT ceil(extract(epoch FROM min(deadline_at)-clock_timestamp())*1000)::bigint
+             FROM dc_runs WHERE failure IS NULL AND run_phase='running' AND deadline_at IS NOT NULL",
+            &[]).await?;
+        Ok(row.get(0))
+    }
+
     pub(crate) async fn expire_due(&self, project: &str) -> Result<(), Failure> {
         let mut db = self.0.pool(project)?.get().await?;
         let tx = db.transaction().await?;

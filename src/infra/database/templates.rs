@@ -1,6 +1,6 @@
 use super::{database_name, source_error, Database, Failure};
 use crate::domain::AppError;
-use std::{path::Path, process::Stdio, sync::Arc, time::Duration};
+use std::{path::Path, process::Stdio, time::Duration};
 use tokio::process::Command;
 use tokio_postgres::Client;
 
@@ -92,22 +92,56 @@ impl Database {
         Ok(())
     }
 
-    // Only the HTTP process consumes this queue, never the per-project inference workers.
-    pub async fn run_templates(self: Arc<Self>) {
-        tokio::join!(self.template_lane(false), self.template_lane(true));
+    // The session is never pooled. All template writes use the same connection
+    // as the lock, so a previous owner cannot finish a job after takeover.
+    pub async fn web_owner(
+        &self,
+    ) -> Result<
+        (
+            Client,
+            tokio::task::JoinHandle<Result<(), tokio_postgres::Error>>,
+        ),
+        Failure,
+    > {
+        let (db, conn) = self
+            .settings
+            .catalog_config()
+            .connect(tokio_postgres::NoTls)
+            .await?;
+        let session = tokio::spawn(conn);
+        if !db
+            .query_one("SELECT pg_try_advisory_lock(266805, 1)", &[])
+            .await?
+            .get::<_, bool>(0)
+        {
+            return Err("Another web server owns this catalog".into());
+        }
+        Ok((db, session))
     }
 
-    async fn template_lane(&self, offline: bool) {
+    pub async fn recover_authoring(&self) -> Result<(), Failure> {
+        for project in self.project_ids() {
+            let db = self.pool(&project)?.get().await?;
+            db.batch_execute(include_str!("recover_authoring.sql"))
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn run_templates(&self, db: &Client) {
+        tokio::join!(self.template_lane(db, false), self.template_lane(db, true));
+    }
+
+    async fn template_lane(&self, db: &Client, offline: bool) {
         loop {
-            if let Err(error) = self.template_next(offline).await {
+            if let Err(error) = self.template_next(db, offline).await {
                 eprintln!("template queue: {error}");
             }
             tokio::time::sleep(Duration::from_secs(3)).await;
         }
     }
 
-    async fn template_next(&self, offline: bool) -> Result<(), Failure> {
-        let db = self.control.get().await?;
+    async fn template_next(&self, db: &Client, offline: bool) -> Result<(), Failure> {
         let Some(row) = db
             .query_opt(
                 "SELECT j.project,j.kind,
@@ -135,7 +169,7 @@ impl Database {
         let id = job.id.clone();
         let dir = std::env::temp_dir().join(format!("dc-knowledge-{}", uuid::Uuid::now_v7()));
         tokio::fs::create_dir(&dir).await?;
-        let result = self.template_run(&db, &dir, job).await;
+        let result = self.template_run(db, &dir, job).await;
         let _ = tokio::fs::remove_dir_all(&dir).await;
         match result {
             Ok(day) => {

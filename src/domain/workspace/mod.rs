@@ -829,6 +829,12 @@ impl RunResult {
 
 #[async_trait]
 pub trait Store: Send + Sync {
+    fn model_budget(
+        &self,
+        _project: &str,
+    ) -> Option<std::sync::Arc<dyn crate::domain::ModelBudget>> {
+        None
+    }
     async fn settings(&self, project: &str) -> Result<Settings, AppError>;
     async fn keys(&self, project: &str, ai: &Ai) -> Result<(String, String), AppError>;
     fn run_artifacts(
@@ -923,7 +929,7 @@ pub trait Store: Send + Sync {
 
 pub async fn models(store: &dyn Store, project: &str, ai: &Ai) -> Result<Models, AppError> {
     let (embedding, chat) = store.keys(project, ai).await?;
-    Models::new(ai.clone(), embedding, chat)
+    Ok(Models::new(ai.clone(), embedding, chat)?.with_budget(store.model_budget(project)))
 }
 
 #[derive(Serialize, Deserialize)]

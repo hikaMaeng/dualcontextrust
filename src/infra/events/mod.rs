@@ -76,12 +76,13 @@ impl Events {
         Ok(builder.start())
     }
 
-    pub async fn publish_entries(self: Arc<Self>) {
+    pub async fn publish_entries(self: Arc<Self>, scope: Option<String>) {
         let mut publishers = tokio::task::JoinSet::new();
         let mut running: BTreeMap<String, tokio::task::AbortHandle> = BTreeMap::new();
         let runs = Runs(&self.database);
         loop {
-            let projects = runs.projects();
+            let mut projects = runs.projects();
+            projects.retain(|id| scope.as_ref().is_none_or(|selected| selected == id));
             running.retain(|project, task| {
                 if !projects.contains(project) {
                     task.abort();
@@ -108,10 +109,44 @@ impl Events {
     }
 
     async fn publish_project(&self, project: &str) {
-        let wake = tokio::sync::Notify::new();
+        let signal = tokio::sync::Notify::new();
+        let publish = tokio::sync::Notify::new();
+        let deadline = tokio::sync::Notify::new();
         tokio::select! {
-            _ = self.database.watch_entries(project, &wake) => {}
-            _ = self.publish_loop(project, &wake) => {}
+            _ = self.database.watch_entries(project, &signal) => {}
+            _ = async {
+                loop {
+                    signal.notified().await;
+                    publish.notify_one();
+                    deadline.notify_one();
+                }
+            } => {}
+            _ = self.deadlines(project, &deadline) => {}
+            _ = self.publish_loop(project, &publish) => {}
+        }
+    }
+
+    // A slow producer must not hold the clock. Re-read the earliest durable
+    // deadline after reconnect, new work or a bounded batch of expirations.
+    async fn deadlines(&self, project: &str, wake: &tokio::sync::Notify) {
+        let runs = Runs(&self.database);
+        loop {
+            let delay = match runs.next_deadline(project).await {
+                Ok(Some(ms)) if ms <= 0 => {
+                    if let Err(err) = runs.expire_due(project).await {
+                        eprintln!("deadline for {project}: {err}");
+                    }
+                    Duration::from_millis(100)
+                }
+                Ok(ms) => Duration::from_millis(ms.unwrap_or(30000).clamp(1, 30000) as u64),
+                Err(err) => {
+                    eprintln!("deadline lookup for {project}: {err}");
+                    Duration::from_secs(1)
+                }
+            };
+            let _ = tokio::time::timeout(delay, wake.notified()).await;
+            // Coalesce bursts of outbox writes.
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 
@@ -218,7 +253,6 @@ impl Events {
         if !runs.has_live_runs(project).await? {
             return Ok(false);
         }
-        runs.expire_due(project).await?;
         stream::iter(runs.recover_ready(project).await?)
             .for_each_concurrent(IN_FLIGHT, |event| async move {
                 let _ = tokio::time::timeout(

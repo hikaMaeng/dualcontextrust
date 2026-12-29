@@ -17,6 +17,19 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{borrow::Cow, collections::BTreeSet, convert::Infallible, time::Duration};
 
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+use tokio::sync::watch;
+type Feed = std::sync::Weak<watch::Sender<Arc<Value>>>;
+
+#[derive(Default)]
+pub(super) struct Shared {
+    feeds: Mutex<HashMap<(String, i64), Feed>>,
+    histories: Mutex<HashMap<String, Arc<tokio::sync::Mutex<super::history::History>>>>,
+}
+
 const READ_RUN_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
@@ -106,7 +119,7 @@ fn list_source(archive: bool) -> String {
         ARRAY(SELECT DISTINCT p->>'researcher' FROM jsonb_array_elements(coalesce(snapshot#>'{termination,result,pairs}','[]')) p WHERE p->>'researcher' IS NOT NULL) AS researchers,
         ARRAY(SELECT DISTINCT p->>'procedure' FROM jsonb_array_elements(coalesce(snapshot#>'{termination,result,pairs}','[]')) p WHERE p->>'procedure' IS NOT NULL) AS procedures,
         to_tsvector('public.korean',public.dc_search_text(request->>'query')) AS search_tsv,
-        a.query_embedding,a.embedding_key,
+        false AS archived,a.query_embedding,a.embedding_key,
         snapshot#>'{termination,result,usage}' AS usage
     FROM dc_admin_runs a JOIN dc_runs r ON r.id=a.run_id
     WHERE NOT EXISTS (SELECT 1 FROM dc_admin_deleted_runs d WHERE d.number=a.number)
@@ -116,7 +129,7 @@ fn list_source(archive: bool) -> String {
     }
     format!("{native} UNION ALL
         SELECT id::bigint,created_at,query,status,duration_ms,source,effort,
-               researcher_names,procedure_names,search_tsv,query_embedding,embedding_key,usage
+               researcher_names,procedure_names,search_tsv,true,query_embedding,embedding_key,usage
         FROM augment_runs r WHERE NOT EXISTS (SELECT 1 FROM dc_admin_deleted_runs d WHERE d.number=r.id)")
 }
 
@@ -129,21 +142,38 @@ pub(super) async fn list(
     let source = list_source(Runs(&state.db).has_archive(&project));
     let mut vector: Option<Vec<f64>> = None;
     let mut model = String::new();
+    let mut archive_scores = json!({});
+    // Serialize profile changes through the SELECT, not just the batch updates.
+    let mut history_guard = None;
     if search.semantic && !search.query.is_empty() {
+        let history = state
+            .shared
+            .histories
+            .lock()
+            .unwrap()
+            .entry(project.clone())
+            .or_default()
+            .clone();
+        let mut guard = history.lock_owned().await;
         let settings = state.db.settings(&project).await?;
         let inference = workspace::models(&*state.db, &project, &settings.config.ai).await?;
-        model = settings.config.ai.embedding.model;
-        vector = inference.embed(&[search.query.clone()], None).await?.pop();
-        cache_native_queries(&state, &project, &inference, &model).await?;
+        let (key, v, scores) = guard
+            .prepare(&state, &project, &inference, &search.query)
+            .await?;
+        model = key;
+        vector = Some(v);
+        archive_scores = scores;
+        history_guard = Some(guard);
     }
-    let similarity = "CASE WHEN array_length(query_embedding,1)=array_length($4::float8[],1)
+    let similarity = "CASE WHEN archived THEN ($8::jsonb->>id::text)::float8
+        WHEN embedding_key=$5 AND array_length(query_embedding,1)=array_length($4::float8[],1)
         THEN 1-(query_embedding::vector <=> $4::float8[]::vector) END";
     let query = format!("WITH runs AS ({source}), selected AS (
         SELECT *, CASE WHEN $4::float8[] IS NOT NULL THEN {similarity}
                          WHEN $3 <> '' THEN ts_rank(search_tsv,plainto_tsquery('public.korean',public.dc_search_text($3)))::float8 END AS score
         FROM runs WHERE (cardinality($1::text[])=0 OR researchers && $1)
           AND (cardinality($2::text[])=0 OR procedures && $2)
-          AND CASE WHEN $4 IS NOT NULL THEN embedding_key=$5 AND ({similarity}) >= 0.8
+          AND CASE WHEN $4 IS NOT NULL THEN ({similarity}) >= 0.8
                    WHEN $3 <> '' THEN search_tsv @@ plainto_tsquery('public.korean',public.dc_search_text($3)) ELSE true END
     ), page AS (
         SELECT * FROM selected ORDER BY CASE WHEN $4 IS NOT NULL THEN score END DESC NULLS LAST,id DESC LIMIT $6 OFFSET $7
@@ -169,10 +199,12 @@ pub(super) async fn list(
                 &model,
                 &search.size,
                 &offset,
+                &archive_scores,
             ],
         )
         .await
         .map_err(database_error)?;
+    drop(history_guard);
     let raw: Value = row.get(1);
     let items: Vec<_> = array(&raw).iter().map(|entry| {
         let mut result = json!({"id":entry["id"],"createdAt":entry["created_at"],"query":entry["query"],
@@ -191,40 +223,6 @@ pub(super) async fn list(
     ))
 }
 
-async fn cache_native_queries(
-    state: &State,
-    project: &str,
-    inference: &workspace::Models,
-    model: &str,
-) -> Result<(), AdminError> {
-    let rows = state.db.pool(project)?.get().await.map_err(database_error)?
-        .query("SELECT a.number,r.request->>'query' FROM dc_admin_runs a JOIN dc_runs r ON r.id=a.run_id
-                WHERE a.embedding_key IS DISTINCT FROM $1
-                    AND NOT EXISTS (SELECT 1 FROM dc_admin_deleted_runs d WHERE d.number=a.number)
-                ORDER BY a.number DESC LIMIT 24",&[&model]).await.map_err(database_error)?;
-    if rows.is_empty() {
-        return Ok(());
-    }
-    let batch: Vec<String> = rows.iter().map(|r| r.get(1)).collect();
-    let vectors = inference.embed(&batch, None).await?;
-    let mut db = state
-        .db
-        .pool(project)?
-        .get()
-        .await
-        .map_err(database_error)?;
-    let tx = db.transaction().await.map_err(database_error)?;
-    for (row, vector) in rows.iter().zip(vectors) {
-        tx.execute(
-            "UPDATE dc_admin_runs SET query_embedding=$2, embedding_key=$3 WHERE number=$1",
-            &[&row.get::<_, i64>(0), &vector, &model],
-        )
-        .await
-        .map_err(database_error)?;
-    }
-    tx.commit().await.map_err(database_error)?;
-    Ok(())
-}
 
 pub(super) async fn filters(
     Extract(state): Extract<State>,
@@ -354,42 +352,79 @@ pub(super) async fn node(
     Ok(Json(row.get(0)))
 }
 
+async fn subscribe(
+    state: &State,
+    project: &str,
+    id: i64,
+) -> Result<watch::Receiver<Arc<Value>>, AdminError> {
+    let key = (project.to_string(), id);
+    if let Some(tx) = state
+        .shared
+        .feeds
+        .lock()
+        .unwrap()
+        .get(&key)
+        .and_then(Feed::upgrade)
+    {
+        return Ok(tx.subscribe());
+    }
+    let initial = read_detail(state, project, id).await?;
+    let running = initial["status"] == "running";
+    let (tx, rx) = watch::channel(Arc::new(initial));
+    if running {
+        let mut feeds = state.shared.feeds.lock().unwrap();
+        if let Some(existing) = feeds.get(&key).and_then(Feed::upgrade) {
+            return Ok(existing.subscribe());
+        }
+        feeds.retain(|_, f| f.strong_count() > 0);
+        let tx = Arc::new(tx);
+        feeds.insert(key.clone(), Arc::downgrade(&tx));
+        let state = state.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = tx.closed() => break,
+                    _ = tokio::time::sleep(READ_RUN_INTERVAL) => {}
+                }
+                let Ok(next) = read_detail(&state, &key.0, id).await else {
+                    break;
+                };
+                let terminal = next["status"] != "running";
+                tx.send_if_modified(|last| {
+                    if !terminal
+                        && last.as_object().is_some_and(|o| {
+                            o.len() == next.as_object().map_or(0, |v| v.len())
+                                && o.iter()
+                                    .all(|(k, v)| k == "durationMs" || next.get(k) == Some(v))
+                        })
+                    {
+                        return false;
+                    }
+                    *last = Arc::new(next);
+                    true
+                });
+                if terminal {
+                    break;
+                }
+            }
+        });
+    }
+    Ok(rx)
+}
+
 pub(super) async fn events(
     Extract(state): Extract<State>,
     Path((project, id)): Path<(String, i64)>,
 ) -> Result<Response, AdminError> {
-    let initial = read_detail(&state, &project, id).await?;
-    let data = stream::unfold(
-        (Some(initial), state, project, String::new()),
-        move |(mut next, state, project, mut last)| async move {
-            loop {
-                let current = match next.take() {
-                    Some(value) => value,
-                    None if last == "terminal" => return None,
-                    None => {
-                        tokio::time::sleep(READ_RUN_INTERVAL).await;
-                        read_detail(&state, &project, id).await.ok()?
-                    }
-                };
-                let mut comparison = current.clone();
-                // Polling an active row changes the elapsed clock but is not a new progress event.
-                if current["status"] == "running" {
-                    comparison["durationMs"] = Value::Null;
-                }
-                let joined = comparison.to_string();
-                if joined == last {
-                    continue;
-                }
-                last = if current["status"] == "running" {
-                    joined
-                } else {
-                    "terminal".into()
-                };
-                let event = Event::default().data(current.to_string());
-                return Some((Ok::<_, Infallible>(event), (None, state, project, last)));
-            }
-        },
-    );
+    let feed = subscribe(&state, &project, id).await?;
+    let data = stream::unfold((feed, true), |(mut rx, first)| async move {
+        if !first && rx.changed().await.is_err() {
+            return None;
+        }
+        let current = rx.borrow_and_update().clone();
+        let event = Event::default().data(current.to_string());
+        Some((Ok::<_, Infallible>(event), (rx, false)))
+    });
     Ok((
         [("x-accel-buffering", "no")],
         Sse::new(data).keep_alive(KeepAlive::default()),
@@ -481,10 +516,11 @@ pub(super) async fn augment(
         )
             .into_response());
     }
+    let mut rx = subscribe(&state, &project, id).await?;
     loop {
-        let detail = read_detail(&state, &project, id).await?;
+        let detail = rx.borrow_and_update().clone();
         match detail["status"].as_str() {
-            Some("running") => tokio::time::sleep(READ_RUN_INTERVAL).await,
+            Some("running") => rx.changed().await.map_err(database_error)? ,
             Some("ok") => return Ok(Json(json!({"runId":id,"context":detail["context"],
                 "routing":detail["routing"],"researcherRouting":detail["researcherRouting"],"pairs":detail["pairs"],
                 "writer":detail["writer"],"plan":detail["plan"],"answers":detail["answers"]})).into_response()),

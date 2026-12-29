@@ -196,7 +196,7 @@ pub trait Sources: Send + Sync {
 pub type Progress = Arc<dyn Fn(&str) + Send + Sync>;
 
 #[async_trait]
-pub(crate) trait ModelBudget: Send + Sync {
+pub trait ModelBudget: Send + Sync {
     async fn reserve(
         &self,
         endpoint: &str,

@@ -63,8 +63,22 @@ impl RunArtifacts for Artifacts {
 
 #[async_trait]
 impl Store for Database {
-    fn run_artifacts(&self, project: &str, run: &str) -> Result<Option<Arc<dyn RunArtifacts>>, AppError> {
-        Ok(Some(Arc::new(Artifacts { pool: self.pool(project)?.clone(), run: run.into() })))
+    fn model_budget(&self, project: &str) -> Option<Arc<dyn crate::domain::ModelBudget>> {
+        Some(Arc::new(super::model_budget::BackgroundBudget {
+            pool: self.control.clone(),
+            project: project.to_owned(),
+        }))
+    }
+
+    fn run_artifacts(
+        &self,
+        project: &str,
+        run: &str,
+    ) -> Result<Option<Arc<dyn RunArtifacts>>, AppError> {
+        Ok(Some(Arc::new(Artifacts {
+            pool: self.pool(project)?.clone(),
+            run: run.into(),
+        })))
     }
 
     async fn read_run_activity(&self, project: &str, run: &str) -> Result<Value, AppError> {

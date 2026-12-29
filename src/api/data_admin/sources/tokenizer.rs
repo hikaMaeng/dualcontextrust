@@ -4,8 +4,10 @@ use axum::http::StatusCode;
 use serde_json::Value;
 use std::{
     io::{BufRead, BufReader, Write},
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    process::{Child, Command, Stdio},
+    sync::mpsc::{sync_channel, Receiver, SyncSender},
     sync::Mutex,
+    time::Duration,
 };
 
 const PYTHON_TOKENIZER: &str = r#"
@@ -101,14 +103,23 @@ impl TokenCounter {
         match self {
             Self::Builtin => crate::tokenizer::count(text) as usize,
             Self::HuggingFace { process, .. } => {
-                let mut process = process.lock().unwrap();
-                let result = process
-                    .as_mut()
-                    .and_then(|process| process.count(text).ok());
-                if result.is_none() {
-                    *process = None;
+                let count = || {
+                    let mut process = process.lock().unwrap();
+                    let result = process
+                        .as_mut()
+                        .and_then(|process| process.count(text).ok());
+                    if result.is_none() {
+                        *process = None;
+                    }
+                    result.unwrap_or_default()
+                };
+                if tokio::runtime::Handle::try_current()
+                    .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+                {
+                    tokio::task::block_in_place(count)
+                } else {
+                    count()
                 }
-                result.unwrap_or_default()
             }
         }
     }
@@ -129,9 +140,8 @@ fn tokenizer_error(message: &str) -> DataError {
 
 pub(in crate::api::data_admin) struct TokenizerProcess {
     child: Child,
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
-    line: String,
+    input: SyncSender<Vec<u8>>,
+    output: Receiver<String>,
 }
 
 impl TokenizerProcess {
@@ -152,29 +162,53 @@ impl TokenizerProcess {
             .stdout
             .take()
             .ok_or_else(|| std::io::Error::other("stdout missing"))?;
+        let (send, requests) = sync_channel::<Vec<u8>>(1);
+        let (replies, receive) = sync_channel(1);
         let mut process = Self {
             child,
-            input,
-            output: BufReader::new(output),
-            line: String::new(),
+            input: send,
+            output: receive,
         };
-        writeln!(process.input, "{}", bytes.len())?;
-        process.input.write_all(bytes)?;
-        process.input.flush()?;
-        process.output.read_line(&mut process.line)?;
-        if process.line.trim() != "ready" {
+        std::thread::Builder::new()
+            .name("tokenizer-io".into())
+            .spawn(move || {
+                let mut input = input;
+                let mut output = BufReader::new(output);
+                while let Ok(bytes) = requests.recv() {
+                    let mut line = String::new();
+                    if input.write_all(&bytes).is_err()
+                        || input.flush().is_err()
+                        || !matches!(output.read_line(&mut line), Ok(1..=64))
+                        || replies.send(line).is_err()
+                    {
+                        break;
+                    }
+                }
+            })?;
+        let mut init = format!("{}\n", bytes.len()).into_bytes();
+        init.extend_from_slice(bytes);
+        if process.exchange(init)?.trim() != "ready" {
             return Err(std::io::Error::other("tokenizer initialization failed"));
         }
         Ok(process)
     }
 
+    fn exchange(&mut self, bytes: Vec<u8>) -> std::io::Result<String> {
+        self.input
+            .try_send(bytes)
+            .map_err(|_| std::io::Error::other("tokenizer unavailable"))?;
+        self.output
+            .recv_timeout(Duration::from_secs(30))
+            .map_err(std::io::Error::other)
+    }
+
     fn count(&mut self, text: &str) -> std::io::Result<usize> {
-        serde_json::to_writer(&mut self.input, text)?;
-        self.input.write_all(b"\n")?;
-        self.input.flush()?;
-        self.line.clear();
-        self.output.read_line(&mut self.line)?;
-        self.line.trim().parse().map_err(std::io::Error::other)
+        let mut line = serde_json::to_vec(text)?;
+        line.push(b'\n');
+        self.exchange(line)?
+            .trim()
+            .parse()
+            .map_err(std::io::Error::other)
     }
 }
 

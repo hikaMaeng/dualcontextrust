@@ -2,17 +2,52 @@
 import asyncio
 import hmac
 import os
+import json
 
 import uvicorn
 from crawl4ai import AsyncWebCrawler, BrowserConfig, CacheMode, CrawlerRunConfig
 from crawl4ai.content_filter_strategy import PruningContentFilter
 from crawl4ai.markdown_generation_strategy import DefaultMarkdownGenerator
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from urllib.parse import urlsplit
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 bearer = ("Bearer " + os.environ.pop("DC_CRAWLER_TOKEN")).encode()
 slots = asyncio.Semaphore(2)
+
+
+MAX_RESPONSE = 32 * 1024 * 1024
+
+
+def page_response(result):
+    # Only serialize fields consumed by browser_crawl.rs. Reject huge strings
+    # before encoding, then enforce the exact wire limit including JSON escapes.
+    md = result.markdown
+    text = md if isinstance(md, str) else (getattr(md, "fit_markdown", None)
+                                          or getattr(md, "raw_markdown", None) or "")
+    title = (result.metadata or {}).get("title") or ""
+    links = (result.links or {}).get("internal") or []
+    total = len(text) + len(title) + len(result.url or "") + len(result.redirected_url or "")
+    if total > MAX_RESPONSE or len(links) > 100_000:
+        raise HTTPException(413)
+    internal = []
+    for link in links:
+        href = link.get("href")
+        if isinstance(href, str):
+            total += len(href)
+            if total > MAX_RESPONSE:
+                raise HTTPException(413)
+            internal.append({"href": href})
+    page = dict(success=result.success, status_code=result.status_code,
+                url=result.url, redirected_url=result.redirected_url,
+                markdown=text, metadata={"title": title}, links={"internal": internal})
+    buf = bytearray()
+    for part in json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).iterencode({"results": [page]}):
+        chunk = part.encode("utf8")
+        if len(chunk) > MAX_RESPONSE - len(buf):
+            raise HTTPException(413)
+        buf.extend(chunk)
+    return Response(content=bytes(buf), media_type="application/json")
 
 
 @app.post("/crawl")
@@ -38,9 +73,7 @@ async def render(request: Request):
     )
     async with slots, AsyncWebCrawler(config=browser) as crawler:
         result = await crawler.arun(url=urls[0], config=config)
-        return {"results": [result.model_dump(mode="json", include={
-            "success", "status_code", "url", "redirected_url", "metadata", "links", "markdown"
-        })]}
+        return await asyncio.to_thread(page_response, result)
 
 
 if __name__ == "__main__":

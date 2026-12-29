@@ -62,7 +62,19 @@ async fn main() -> Result<(), Failure> {
         refresh.abort();
         return Ok(());
     }
-    tokio::spawn(database.clone().run_templates());
+    let default_project = env::var("DC_DEFAULT_PROJECT")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "default".into());
+    let stdio = if command == "--stdio" {
+        Some(match arguments.next().as_deref() {
+            Some("--project") => arguments.next().ok_or("Missing project after --project")?,
+            Some(project) => project.into(),
+            None => default_project.clone(),
+        })
+    } else {
+        None
+    };
     let (runner, publisher): (Arc<dyn GraphRunner>, _) = if command == "serve-inline-evaluation" {
         if env::var("DC_INLINE_EVALUATION").as_deref() != Ok("true") {
             return Err("Inline evaluation requires an isolated evaluation deployment".into());
@@ -83,7 +95,8 @@ async fn main() -> Result<(), Failure> {
         let events = Arc::new(Events::connect(database.clone())?);
         let publisher = tokio::spawn({
             let events = events.clone();
-            async move { events.publish_entries().await }
+            let scope = stdio.clone();
+            async move { events.publish_entries(scope).await }
         });
         (events, Some(publisher))
     };
@@ -95,29 +108,26 @@ async fn main() -> Result<(), Failure> {
         .with_workspace(database.clone())
         .with_project_graphs(database.clone()),
     );
-    let default_project = env::var("DC_DEFAULT_PROJECT")
-        .ok()
-        .filter(|project| !project.is_empty())
-        .unwrap_or_else(|| "default".into());
-    let result = if command == "--stdio" {
-        let project = match arguments.next().as_deref() {
-            Some("--project") => arguments.next().ok_or("Missing project after --project")?,
-            Some(project) => project.into(),
-            None => default_project,
-        };
+    let result = if let Some(project) = stdio {
         api::stdio(service, project).await.map_err(Into::into)
     } else {
         let listener = tokio::net::TcpListener::bind(
             env::var("DC_LISTEN").unwrap_or_else(|_| "127.0.0.1:18083".into()),
         )
         .await?;
-        axum::serve(
-            listener,
-            api::router(service, default_project, database.clone()).await?,
-        )
-        .with_graceful_shutdown(shutdown())
-        .await
-        .map_err(Into::into)
+        let (owner, mut session) = database.web_owner().await?;
+        let web = async {
+            database.recover_authoring().await?;
+            let router = api::router(service, default_project, database.clone()).await?;
+            tokio::select! {
+                result = async { axum::serve(listener, router).with_graceful_shutdown(shutdown()).await } => result.map_err(Into::into),
+                _ = database.run_templates(&owner) => Err("Template driver exited".into()),
+            }
+        };
+        tokio::select! {
+            result = web => result,
+            _ = &mut session => Err("Lost web ownership connection".into()),
+        }
     };
     if let Some(publisher) = publisher {
         publisher.abort();

@@ -14,7 +14,7 @@ import tomllib
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 EXE = ROOT / "target/release/dualcontextrust.exe"
-FILES = dict(sha256=EXE, remote=HERE / "Activate-GF.ps1",
+FILES = dict(sha256=EXE, crawler=HERE / "crawler.py", remote=HERE / "Activate-GF.ps1",
              install=HERE / "Install-Services.ps1", guide=HERE / "README.md")
 SSH = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=6"]
 GF = "C:/Users/Public/Desktop/DualContext"

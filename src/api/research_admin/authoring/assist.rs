@@ -672,6 +672,7 @@ async fn models(db: &Database, project: &str, config: &Value) -> Result<Models, 
         serde_json::from_value(config.clone()).map_err(|err| bad(err.to_string()))?;
     let (embedding, chat) = db.keys(project, &settings.ai).await?;
     Ok(Models::new(settings.ai, embedding, chat)?
+        .with_budget(db.model_budget(project))
         .tracked()
         .at_node("query")
         .stage("authoring"))

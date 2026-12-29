@@ -264,16 +264,41 @@ fn parse_external(binary: &str, args: &[&str], bytes: &[u8]) -> Result<String, &
         scope.spawn(move || {
             let _ = stdin.write_all(bytes);
         });
-        let mut output = Vec::new();
-        let read = stdout.take(limit + 1).read_to_end(&mut output);
-        if read.is_err() || output.len() > limit as usize {
-            let _ = tool.kill();
+        let timeout = std::env::var("DC_CONVERTER_TIMEOUT_SECONDS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(120)
+            .clamp(1, 600);
+        let (done, wait) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            let mut output = Vec::new();
+            let read = stdout.take(limit + 1).read_to_end(&mut output);
+            let _ = done.send((output, read));
+        });
+        let start = std::time::Instant::now();
+        let budget = std::time::Duration::from_secs(timeout);
+        let result = wait.recv_timeout(budget);
+        if let Ok((output, Ok(_))) = result {
+            if output.len() <= limit as usize {
+                while start.elapsed() < budget {
+                    match tool.try_wait() {
+                        Ok(Some(status)) if status.success() => {
+                            return String::from_utf8(output).map_err(|_| "invalid decoded text")
+                        }
+                        Ok(Some(_)) => return Err("could not decode document"),
+                        Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                        Err(_) => break,
+                    }
+                }
+            }
         }
-        let status = tool.wait().map_err(|_| "document converter failed")?;
-        if !status.success() || read.is_err() || output.len() > limit as usize {
-            return Err("could not decode document");
+        let _ = tool.kill();
+        let _ = tool.wait();
+        if start.elapsed() >= budget {
+            Err("document converter timeout")
+        } else {
+            Err("could not decode document")
         }
-        String::from_utf8(output).map_err(|_| "invalid decoded text")
     })
 }
 

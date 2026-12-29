@@ -10,15 +10,6 @@ CREATE TABLE IF NOT EXISTS dc_routing_authoring (
     PRIMARY KEY (collection, id)
 );
 
-UPDATE dc_routing_authoring
-SET body = body || jsonb_build_object('status', 'cancelled', 'finishedAt', now())
-WHERE collection='checks' AND body->>'status' IN ('queued','running');
-
-UPDATE dc_routing_authoring
-SET body = body || jsonb_build_object('status', 'error', 'running', false, 'finishedAt', now(),
-    'error', 'Crawl was interrupted by service restart')
-WHERE collection='crawl' AND body->>'status'='running';
-
 DO $migration$
 BEGIN
     IF to_regclass('public.routing_queries') IS NULL OR
