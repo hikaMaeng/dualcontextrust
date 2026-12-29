@@ -57,3 +57,17 @@ CREATE TABLE IF NOT EXISTS dc_integration_audit (
     studio_run text,
     created_at timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE OR REPLACE FUNCTION dc_ui_catalog_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_notify('dc_ui', 'catalog');
+    RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER dc_ui_registry AFTER INSERT OR UPDATE OR DELETE ON dc_project_registry
+    FOR EACH ROW EXECUTE FUNCTION dc_ui_catalog_changed();
+CREATE OR REPLACE TRIGGER dc_ui_templates AFTER INSERT OR UPDATE OR DELETE ON dc_template_jobs
+    FOR EACH ROW EXECUTE FUNCTION dc_ui_catalog_changed();
+CREATE OR REPLACE TRIGGER dc_ui_members AFTER INSERT OR UPDATE OR DELETE ON dc_project_members
+    FOR EACH ROW EXECUTE FUNCTION dc_ui_catalog_changed();
+CREATE OR REPLACE TRIGGER dc_ui_owners AFTER INSERT OR UPDATE OR DELETE ON dc_project_owners
+    FOR EACH ROW EXECUTE FUNCTION dc_ui_catalog_changed();

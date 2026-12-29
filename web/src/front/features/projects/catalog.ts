@@ -1,3 +1,4 @@
+import { observe } from "../../lib/changes";
 import { ProjectCatalog, type Project, type ProjectDeletionStage } from "dualcontext_domain/front";
 
 export const catalog = new ProjectCatalog();
@@ -9,6 +10,7 @@ export async function projectCatalog(signal?: AbortSignal): Promise<Project[]> {
 }
 
 export async function provisionProject(id: string, name: string, integrationOnly: boolean, template?: string, file?: File) {
+  const previous = catalog.projects?.find(entry => entry.id === id);
   const data = { id, name, integrationOnly, template };
   const response = file && template
     ? await fetch("/api/project-catalog/import?" + new URLSearchParams({ id, name, integrationOnly: String(integrationOnly), template }),
@@ -17,15 +19,24 @@ export async function provisionProject(id: string, name: string, integrationOnly
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data)
       });
   if (!response.ok) throw new Error(response.status === 409 ? "exists" : response.status === 400 ? "invalid" : "failed");
-  if (template) return;
-  const limit = Date.now() + 5 * 60 * 1000;
-  while (Date.now() < limit) {
-    const project = (await projectCatalog()).find((entry) => entry.id === id);
-    if (project?.state === "ready") return;
-    if (project?.state === "failed") break;
-    await new Promise((resolve) => window.setTimeout(resolve, 1000));
-  }
-  throw new Error("failed");
+  if (template) { void refreshCatalog(); return; }
+  await new Promise<void>((resolve, reject) => {
+    const finish = (ok: boolean) => {
+      window.clearTimeout(timeout);
+      unsubscribe();
+      if (ok) resolve();
+      else reject(new Error("failed"));
+    };
+    const check = () => {
+      const project = catalog.projects?.find((entry) => entry.id === id);
+      if (project === previous && project?.state === "failed") return;
+      if (project?.state === "ready" || project?.state === "failed") finish(project.state === "ready");
+    };
+    const timeout = window.setTimeout(() => finish(false), 300_000);
+    const unsubscribe = catalog.subscribe(check);
+    void refreshCatalog();
+    check();
+  });
 }
 
 export async function requestProjectDeletion(id: string) {
@@ -39,14 +50,41 @@ export async function requestProjectDeletion(id: string) {
     // A later catalog refresh also handles a lost response to an accepted request.
   }
   catalog.finishDelete(id, result);
+  void refreshCatalog();
 }
 
-async function refreshCatalog() {
-  const revision = catalog.revision;
-  const projects = await projectCatalog(AbortSignal.timeout(5_000)).catch(() => null);
-  catalog.receive(projects, revision);
-  const deleting = catalog.requesting.size > 0 || catalog.projects?.some((project) => project.state === "deleting");
-  window.setTimeout(() => void refreshCatalog(), deleting ? 1_000 : 3_000);
+let watcher: ReturnType<typeof observe> | undefined;
+
+export function watchCatalog(onInitial: () => void) {
+  let initial = true;
+  const ready = () => {
+    if (!initial) return;
+    initial = false;
+    onInitial();
+  };
+  watcher = observe("catalog", async (signal) => {
+    const revision = catalog.revision;
+    const projects = await projectCatalog(signal);
+    signal.throwIfAborted();
+    catalog.receive(projects, revision);
+    ready();
+  }, {
+    onError: () => {
+      catalog.receive(null, catalog.revision);
+      ready();
+    },
+    fallbackMs: 3000,
+    fallback: () => catalog.requesting.size > 0 || Boolean(catalog.projects?.some(p =>
+      p.state === "starting" || p.state === "deleting" ||
+      ["queued", "collecting", "indexing"].includes(p.refreshStage ?? ""))),
+  });
+  return () => {
+    watcher?.stop();
+    watcher = undefined;
+    catalog.reset();
+  };
 }
 
-void refreshCatalog();
+export function refreshCatalog() {
+  return watcher?.request();
+}

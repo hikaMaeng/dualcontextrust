@@ -1,5 +1,6 @@
 mod auth;
 mod bundles;
+mod changes;
 mod data_admin;
 mod integrations;
 mod mcp;
@@ -67,6 +68,7 @@ pub async fn router(
         .with_state(app.clone());
     let integration = integrations::routes(database.clone(), app.clone());
     let protected = Router::new()
+        .merge(changes::routes(database.clone()))
         .merge(integrations::tokens::routes(database.clone()))
         .merge(project::routes(database.clone()))
         .merge(project_graph::routes(

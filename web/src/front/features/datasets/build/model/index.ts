@@ -1,6 +1,6 @@
 import type { DatasetBuild, DatasetBuildStatus, DatasetSourceKind } from "dualcontext_domain/common";
 
-// 만들기 카드의 순수 함수: 진행률 · 폴링 · 취소 가능 여부.
+// 만들기 카드의 순수 함수: 진행률 · 취소 가능 여부.
 
 const active: ReadonlySet<DatasetBuildStatus> = new Set(["queued", "fetching", "parsing", "chunking", "embedding", "indexing"]);
 
@@ -12,11 +12,6 @@ export function isActiveBuild(build: DatasetBuild | null): boolean {
 /** 취소할 수 있는가. 끝난 빌드의 취소는 서버가 409 로 막는다. */
 export function canCancel(build: DatasetBuild | null): boolean {
   return isActiveBuild(build);
-}
-
-/** 진행 중 빌드를 다시 읽을 간격(ms). 끝났으면 null(멈춘다). */
-export function pollDelay(build: DatasetBuild | null, ms = 1500): number | null {
-  return isActiveBuild(build) ? ms : null;
 }
 
 /**

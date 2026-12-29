@@ -181,6 +181,7 @@ async fn provision_project(
              {}
              {}
              {}
+             {}
              GRANT USAGE ON SCHEMA public TO {name};
              GRANT SELECT, INSERT, UPDATE ON dc_documents, dc_runs, dc_entry_outbox TO {name};
              GRANT SELECT, INSERT, UPDATE ON dc_integration_bundle TO {name};
@@ -206,6 +207,7 @@ async fn provision_project(
             include_str!("run_admin.sql"),
             include_str!("../../api/data_admin/schema.sql"),
             super::project_graph::SCHEMA,
+            include_str!("ui.sql"),
         ))
         .await?;
     if !migrated

@@ -1,8 +1,9 @@
+import { memo } from "react";
 import { Brain, ClipboardCheck, FileText, Layers, MessageCircle, MessageSquare, Split } from "lucide-react";
 import type { ComponentType, SVGProps } from "react";
 import { cn } from "../../../../../../lib/utils";
 import type { LayoutNode } from "../../layout";
-import type { NodeKind, NodeState, RunGraphNode } from "../../model";
+import type { NodeKind, NodeState } from "../../model";
 import { wrapName } from "../label";
 
 type IconType = ComponentType<SVGProps<SVGSVGElement> & { size?: number | string }>;
@@ -23,7 +24,11 @@ const frame: Record<NodeState, string> = { done: "stroke-accent", running: "stro
 const markTone: Record<NodeState, string> = { done: "fill-accent", running: "fill-fg", pending: "fill-muted", error: "fill-danger", empty: "fill-muted" };
 
 type Props = {
-  node: RunGraphNode;
+  id: string;
+  kind: NodeKind;
+  state: NodeState;
+  outcome?: string;
+  bold: boolean;
   box: LayoutNode;
   title: string;
   sub: string;
@@ -42,31 +47,30 @@ type Props = {
  * 그래프 노드 하나(SVG). 맨 윗줄에 아이콘 + 제목(아이템은 이름 최대 2줄), 부제, 맨 아래에 상태 표식 + 측정값.
  * 포커스 가능한 버튼이라 Enter · Space 로도 고른다. 최종 노드(최종 답변 · 1차 아이템)는 테두리가 굵다.
  */
-export function CanvasNode({ node, box, title, sub, meta, mark, label, tooltip, selected, dimmed, onSelect }: Props) {
-  const shape = look[node.kind];
+export const CanvasNode = memo(function CanvasNode({ id, kind, state, outcome, bold, box, title, sub, meta, mark, label, tooltip, selected, dimmed, onSelect }: Props) {
+  const shape = look[kind];
   const Icon = shape.icon;
-  const titleLines = node.kind === "item" ? wrapName(title, 12.5, 2) : wrapName(title, 12.5, 1);
-  const subLine = wrapName(sub, node.kind === "query" ? 24 : 15.5, 1)[0] ?? "";
-  const bold = node.final || (node.kind === "item" && node.item?.top);
+  const titleLines = kind === "item" ? wrapName(title, 12.5, 2) : wrapName(title, 12.5, 1);
+  const subLine = wrapName(sub, kind === "query" ? 24 : 15.5, 1)[0] ?? "";
   return (
     <g
       role="button"
       tabIndex={0}
       aria-pressed={selected}
       aria-label={label}
-      data-testid={`run-node-${node.id}`}
-      data-node-id={node.id}
-      data-kind={node.kind}
-      data-state={node.state}
-      data-research={node.item?.assessment?.outcome}
+      data-testid={`run-node-${id}`}
+      data-node-id={id}
+      data-kind={kind}
+      data-state={state}
+      data-research={outcome}
       data-selected={selected ? "true" : "false"}
       transform={`translate(${box.x},${box.y})`}
       className={cn("cursor-pointer outline-none [&:focus-visible>rect]:stroke-fg", dimmed && "opacity-40")}
-      onClick={() => onSelect(node.id)}
+      onClick={() => onSelect(id)}
       onKeyDown={(event) => {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
-          onSelect(node.id);
+          onSelect(id);
         }
       }}
     >
@@ -76,8 +80,8 @@ export function CanvasNode({ node, box, title, sub, meta, mark, label, tooltip, 
         height={box.h}
         rx={shape.rx}
         strokeWidth={bold ? 3 : selected ? 2.5 : 1.25}
-        strokeDasharray={node.state === "pending" ? "4 3" : shape.dash}
-        className={cn("fill-surface", frame[node.state], selected && "fill-sidebar")}
+        strokeDasharray={state === "pending" ? "4 3" : shape.dash}
+        className={cn("fill-surface", frame[state], selected && "fill-sidebar")}
       />
       <Icon x={12} y={9} width={14} height={14} aria-hidden="true" className="text-muted" />
       {titleLines.map((line, index) => (
@@ -85,9 +89,9 @@ export function CanvasNode({ node, box, title, sub, meta, mark, label, tooltip, 
       ))}
       {subLine !== "" && <text x={12} y={titleLines.length > 1 ? 51 : 38} className="fill-muted text-[10px]">{subLine}</text>}
       <text x={12} y={box.h - 8} className="fill-muted text-[10px]">
-        <tspan className={cn("text-[12px] font-bold", markTone[node.state])}>{mark}</tspan>
+        <tspan className={cn("text-[12px] font-bold", markTone[state])}>{mark}</tspan>
         <tspan dx={4}>{meta}</tspan>
       </text>
     </g>
   );
-}
+});

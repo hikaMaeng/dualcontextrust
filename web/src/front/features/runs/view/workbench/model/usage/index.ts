@@ -12,7 +12,30 @@ export function graphNodeKey(node: string): string {
   return round === 0 ? runNodeKey.analyze : runNodeKey.evaluate(round - 1);
 }
 
-export const entriesOf = (usage: RunUsage | null | undefined, nodeId: string): UsageEntry[] => (usage?.entries ?? []).filter((entry) => graphNodeKey(entry.node) === nodeId);
+function group<T extends { node: string }>(items: T[]) {
+  const index = new Map<string, T[]>();
+  for (const item of items) {
+    const key = graphNodeKey(item.node);
+    const list = index.get(key);
+    if (list) list.push(item);
+    else index.set(key, [item]);
+  }
+  return index;
+}
+
+function indexUsage(usage: RunUsage) {
+  return { entries: group(usage.entries), requests: group(usage.requests), materials: group(usage.materials) };
+}
+
+const indexes = new WeakMap<RunUsage, ReturnType<typeof indexUsage>>();
+function byNode(usage: RunUsage) {
+  let index = indexes.get(usage);
+  if (!index) indexes.set(usage, index = indexUsage(usage));
+  return index;
+}
+
+export const entriesOf = (usage: RunUsage | null | undefined, nodeId: string): UsageEntry[] =>
+  usage ? byNode(usage).entries.get(nodeId) ?? [] : [];
 
 export type NodeUsageOf = { entries: UsageEntry[]; requests: UsageRequest[]; context?: { usage: RunUsage; size: TextSize; materials: RunUsage["materials"] } };
 
@@ -21,7 +44,7 @@ export function usageOf(usage: RunUsage | null | undefined, nodeId: string): Nod
   const size = usage?.contexts[nodeId];
   return {
     entries: entriesOf(usage, nodeId),
-    requests: (usage?.requests ?? []).filter((request) => graphNodeKey(request.node) === nodeId),
-    ...(usage && size ? { context: { usage, size, materials: usage.materials.filter((entry) => graphNodeKey(entry.node) === nodeId) } } : {})
+    requests: usage ? byNode(usage).requests.get(nodeId) ?? [] : [],
+    ...(usage && size ? { context: { usage, size, materials: byNode(usage).materials.get(nodeId) ?? [] } } : {})
   };
 }

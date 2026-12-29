@@ -64,7 +64,7 @@ export const datasetsApi = {
   preview: (request: DatasetPreviewRequest, signal?: AbortSignal) => call<DatasetPreviewResponse>("/datasets/preview", { method: "POST", body: request, signal }),
   startBuild: (id: number, request: DatasetBuildRequest) => call<DatasetBuild>(`/datasets/${id}/builds`, { method: "POST", body: request }),
   listBuilds: (id: number, limit = 10) => call<DatasetBuild[]>(`/datasets/${id}/builds?${query({ limit })}`),
-  getBuild: (id: number, buildId: number) => call<DatasetBuild>(`/datasets/${id}/builds/${buildId}`),
+  getBuild: (id: number, buildId: number, signal?: AbortSignal) => call<DatasetBuild>(`/datasets/${id}/builds/${buildId}`, { signal }),
   cancelBuild: (id: number, buildId: number) => call<DatasetBuild>(`/datasets/${id}/builds/${buildId}/cancel`, { method: "POST" }),
   search: (id: number, request: DatasetSearchRequest) => call<DatasetSearchResponse>(`/datasets/${id}/search`, { method: "POST", body: request }),
   tables: () => call<DatasetTableInfo[]>("/dataset-tables"),

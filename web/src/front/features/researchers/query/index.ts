@@ -44,7 +44,7 @@ const haystack = (item: Researcher): string => {
 };
 
 /** 조건에 맞는 조사원(정렬 적용). 입력 배열은 바꾸지 않는다. */
-export function filterResearchers(items: Researcher[], query: ResearcherQuery): Researcher[] {
+export function filterResearchers(items: Researcher[], query: ResearcherQuery, sorted = false): Researcher[] {
   const terms = query.q.toLowerCase().split(/\s+/).filter((term) => term !== "");
   const kept = items.filter((item) => {
     if (query.type !== "" && item.type !== query.type) return false;
@@ -60,7 +60,11 @@ export function filterResearchers(items: Researcher[], query: ResearcherQuery): 
     const text = haystack(item);
     return terms.every((term) => text.includes(term));
   });
-  return query.sort === "name" ? [...kept].sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id) : [...kept].sort((a, b) => a.id - b.id);
+  return sorted ? kept : sortResearchers(kept, query.sort);
+}
+
+export function sortResearchers(kept: Researcher[], sort: ResearcherQuery["sort"]) {
+  return sort === "name" ? [...kept].sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id) : [...kept].sort((a, b) => a.id - b.id);
 }
 
 export function pageCount(total: number, pageSize: number = PAGE_SIZE): number {

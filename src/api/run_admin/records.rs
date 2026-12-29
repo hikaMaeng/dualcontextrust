@@ -15,7 +15,7 @@ use axum::{
 use futures_util::stream;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{borrow::Cow, collections::BTreeSet, convert::Infallible, time::Duration};
+use std::{borrow::Cow, collections::BTreeSet, convert::Infallible};
 
 use std::{
     collections::HashMap,
@@ -29,8 +29,6 @@ pub(super) struct Shared {
     feeds: Mutex<HashMap<(String, i64), Feed>>,
     histories: Mutex<HashMap<String, Arc<tokio::sync::Mutex<super::history::History>>>>,
 }
-
-const READ_RUN_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 struct Search {
@@ -223,7 +221,6 @@ pub(super) async fn list(
     ))
 }
 
-
 pub(super) async fn filters(
     Extract(state): Extract<State>,
     Path(project): Path<String>,
@@ -365,6 +362,7 @@ async fn subscribe(
         .unwrap()
         .get(&key)
         .and_then(Feed::upgrade)
+        .filter(|tx| tx.receiver_count() > 0)
     {
         return Ok(tx.subscribe());
     }
@@ -372,8 +370,17 @@ async fn subscribe(
     let running = initial["status"] == "running";
     let (tx, rx) = watch::channel(Arc::new(initial));
     if running {
+        // A completed run never needs a listener. Bridge the initial read/subscription gap
+        // immediately on an existing feed, or on sync once LISTEN is established.
+        let (mut changes, mut reconcile) = state.db.ui_changes(Some(project));
+        let native = native_id(state, project, id).await?;
+        let topic = native.map(|key| format!("detail:{key}"));
         let mut feeds = state.shared.feeds.lock().unwrap();
-        if let Some(existing) = feeds.get(&key).and_then(Feed::upgrade) {
+        if let Some(existing) = feeds
+            .get(&key)
+            .and_then(Feed::upgrade)
+            .filter(|tx| tx.receiver_count() > 0)
+        {
             return Ok(existing.subscribe());
         }
         feeds.retain(|_, f| f.strong_count() > 0);
@@ -384,7 +391,15 @@ async fn subscribe(
             loop {
                 tokio::select! {
                     _ = tx.closed() => break,
-                    _ = tokio::time::sleep(READ_RUN_INTERVAL) => {}
+                    _ = std::future::ready(()), if reconcile => reconcile = false,
+                    message = changes.recv() => match message {
+                        // Offline is emitted on a failed LISTEN attempt. Reconcile until the
+                        // connection recovers, including for synchronous augment waiters.
+                        Ok(key) if matches!(key.as_str(), "sync" | "offline") || topic.as_ref() == Some(&key) => (),
+                        Ok(_) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => (),
+                    }
                 }
                 let Ok(next) = read_detail(&state, &key.0, id).await else {
                     break;

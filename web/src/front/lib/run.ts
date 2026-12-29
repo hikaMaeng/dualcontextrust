@@ -1,6 +1,7 @@
+import { share } from "./changes";
 import { adminPath } from "./project-path";
 
-import { useEffect, useState } from "react";
+import { createContext, useEffect, useMemo, useSyncExternalStore } from "react";
 import type { Answers, AugmentPair, PlanTrace, RoutingTrace, RunBudgetRecord, RunSource, McpEffort, RunUsage } from "dualcontext_domain/common";
 import { api } from "./api";
 
@@ -49,13 +50,12 @@ export type RunDetail = {
    * 상세 본문은 크므로 여기 없고 `GET /runs/:id/nodes/:key` 로 노드를 고를 때 읽는다. 옛 실행은 없다(또는 빈 배열).
    */
   nodes?: string[];
+  nodeVersions?: Record<string, string[]>;
   /** 토큰 장부. 진행 중에는 그때까지의 값이고, 계측 전의 실행은 null(또는 없음). */
   usage?: RunUsage | null;
   /** 컨텍스트 예산 기록(상한 · 맞춘 기록). 예산 기능 전의 실행은 null(또는 없음). */
   budget?: RunBudgetRecord | null;
 };
-
-const pollMs = 3000;
 
 // 인용 그래프에는 항목별 본문과 단계 번호가 없을 수 있다. 본문은 실제 기록에 있는 것만 표시한다.
 export function normalizeRun(detail: RunDetail): RunDetail {
@@ -81,61 +81,104 @@ export function normalizeRun(detail: RunDetail): RunDetail {
   return { ...detail, plan: { ...plan, items } };
 }
 
+// A new version of one document should wake only subscribers reading that key.
+class RunStore {
+  private listeners = new Set<() => void>();
+  private versions: RunDetail["nodeVersions"];
+  private snapshot: { run: RunDetail; progress?: RunPlanProgress | null } | null = null;
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+  read = () => this.snapshot;
+  version(key: string | null) { return key === null ? undefined : this.versions?.[key]; }
+
+  receive(detail: RunDetail, includeProgress: boolean) {
+    const previous = this.snapshot;
+    if (previous?.run.status === "running" && detail.status === "running") detail.durationMs = previous.run.durationMs;
+    const { planProgress, nodeVersions, ...run } = normalizeRun(detail);
+    const next = share(previous, { run, progress: includeProgress ? planProgress : undefined });
+    const versions = share(this.versions, nodeVersions);
+    if (next === previous && versions === this.versions) return;
+    this.snapshot = next;
+    this.versions = versions;
+    this.listeners.forEach(listener => listener());
+  }
+}
+
+export const NodeVersions = createContext(new RunStore());
+
 /**
  * 시험 실행 하나를 따라간다. 서버가 보내는 SSE(/runs/:id/events)로 상태 변화를 즉시 받고,
  * 연결이 끊기거나 브라우저가 지원하지 않으면 같은 정보를 폴링(/runs/:id)으로 받는다.
  * 실행이 끝나면(ok · error) 더 받지 않는다.
  */
-export function useRun(id: number | null): RunDetail | null {
-  const [run, setRun] = useState<RunDetail | null>(null);
+export function useRunState(id: number | null, includeProgress = true) {
+  const store = useMemo(() => new RunStore(), [id, includeProgress]);
+  const state = useSyncExternalStore(store.subscribe, store.read);
 
   useEffect(() => {
-    setRun(null);
     if (id === null) return;
-    let closed = false;
-    let source: EventSource | null = null;
+    let source: EventSource | undefined;
     let timer: number | undefined;
-
-    const poll = () => {
-      // SSE 를 못 쓸 때의 폴링: 숨은 탭에서는 읽지 않는다.
-      if (document.hidden) {
-        timer = window.setTimeout(poll, pollMs);
-        return;
-      }
-      api<RunDetail>(`/runs/${id}`)
-        .then((detail) => {
-          if (closed) return;
-          setRun(normalizeRun(detail));
-          if (detail.status === "running") timer = window.setTimeout(poll, pollMs);
-        })
-        .catch(() => {
-          if (!closed) timer = window.setTimeout(poll, pollMs * 2);
-        });
+    let current: AbortController | undefined;
+    const pause = () => {
+      window.clearTimeout(timer);
+      current?.abort();
+      current = undefined;
+      source?.close();
+      source = undefined;
     };
-
-    if (typeof EventSource === "undefined") {
-      poll();
-    } else {
-      source = new EventSource(adminPath(`/runs/${id}/events`));
-      source.onmessage = (event) => {
-        const detail = JSON.parse(event.data) as RunDetail;
-        setRun(normalizeRun(detail));
-        // 끝난 실행의 스트림은 서버가 닫는데, 그대로 두면 브라우저가 자동 재연결하므로 먼저 닫는다.
-        if (detail.status !== "running") source?.close();
+    const accept = (detail: RunDetail) => {
+      store.receive(detail, includeProgress);
+      if (detail.status !== "running") pause();
+    };
+    const fallback = async () => {
+      if (current || document.hidden) return;
+      const controller = current = new AbortController();
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
+      let delay = 3000;
+      try {
+        const detail = await api<RunDetail>(`/runs/${id}`, { signal });
+        signal.throwIfAborted();
+        accept(detail);
+      } catch {
+        delay = 6000;
+      } finally {
+        if (current === controller) {
+          current = undefined;
+          timer = window.setTimeout(connect, delay);
+        }
+      }
+    };
+    function connect() {
+      pause();
+      const latest = store.read();
+      if (document.hidden || (latest && latest.run.status !== "running")) return;
+      if (typeof EventSource === "undefined") return void fallback();
+      const stream = source = new EventSource(adminPath(`/runs/${id}/events`));
+      stream.onmessage = (event) => {
+        if (stream === source) accept(JSON.parse(event.data));
       };
-      source.onerror = () => {
-        source?.close();
-        source = null;
-        if (!closed) poll();
+      stream.onerror = () => {
+        if (stream !== source) return;
+        pause();
+        void fallback();
       };
     }
-
+    document.addEventListener("visibilitychange", connect);
+    connect();
     return () => {
-      closed = true;
-      source?.close();
-      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", connect);
+      pause();
     };
-  }, [id]);
+  }, [id, includeProgress, store]);
 
-  return run;
+  return useMemo(() => state ? { ...state, versions: store } : null, [state, store]);
+}
+
+export function useRun(id: number | null) {
+  const state = useRunState(id);
+  return useMemo(() => state ? { ...state.run, planProgress: state.progress } : null, [state]);
 }

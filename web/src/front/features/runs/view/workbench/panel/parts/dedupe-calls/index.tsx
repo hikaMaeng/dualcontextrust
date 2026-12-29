@@ -8,7 +8,7 @@ import { CallList } from "../calls";
 export function DedupeCalls({ run, round, level, title, t }: { run: RunDetail; round: number; level?: number; title: string; t: Texts }) {
   const key = runNodeKey.dedupe(round, level);
   const stored = (run.nodes ?? []).includes(key);
-  const { doc } = useNodeDetail(run.id, key, { running: false, stored, enabled: stored });
+  const { doc } = useNodeDetail(run.id, key, { running: run.status === "running", stored, enabled: stored });
   if (!stored || !doc || doc.calls.length === 0) return null;
   return <CallList calls={doc.calls} testId={`run-node-${key}-calls`} title={title} t={t} />;
 }

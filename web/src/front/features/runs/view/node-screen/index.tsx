@@ -1,7 +1,7 @@
 import { ArrowLeft } from "lucide-react";
 import { useMemo } from "react";
 import type { Texts } from "../../../../i18n";
-import { useRun } from "../../../../lib/run";
+import { NodeVersions, useRunState } from "../../../../lib/run";
 import { RSC as SHARED } from "../../resource";
 import { LIST_HASH, nodeHash, viewHash } from "../../route";
 import { buildRunGraph } from "../workbench/model";
@@ -14,7 +14,8 @@ import { RSC } from "./resource";
  * 자기 useRun 으로 SSE 를 받아 진행 중에도 갱신되고, 패널은 늘 확대 상태다. 다른 노드 링크를 누르면 이 화면 안에서 그 노드로 옮긴다.
  */
 export function NodeScreen({ id, nodeKey, t }: { id: number; nodeKey: string; t: Texts }) {
-  const detail = useRun(id);
+  const state = useRunState(id, false);
+  const detail = state?.run;
   const graph = useMemo(() => (detail ? buildRunGraph(detail) : null), [detail]);
   return (
     <div className="grid gap-4" data-testid="run-node-screen">
@@ -29,7 +30,9 @@ export function NodeScreen({ id, nodeKey, t }: { id: number; nodeKey: string; t:
       {detail && graph && (
         <>
           <p data-testid="run-node-screen-query" className="whitespace-pre-wrap break-words text-base leading-7">{detail.query}</p>
-          <NodePanel run={detail} graph={graph} nodeId={nodeKey} running={runPhase(detail).running} expanded onSelect={(next) => { window.location.hash = nodeHash(id, next); }} t={t} />
+          <NodeVersions.Provider value={state.versions}>
+            <NodePanel key={nodeKey} run={detail} graph={graph} nodeId={nodeKey} running={runPhase(detail).running} expanded onSelect={(next) => { window.location.hash = nodeHash(id, next); }} t={t} />
+          </NodeVersions.Provider>
         </>
       )}
     </div>

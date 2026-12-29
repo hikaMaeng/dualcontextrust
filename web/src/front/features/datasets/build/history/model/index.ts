@@ -20,7 +20,7 @@ export function revisionSummary(revision: SourceRevision | null): { kind: Source
 
 /**
  * 이력을 다시 읽을 열쇠: 최신 빌드가 바뀌거나(새 빌드) 상태가 바뀌면(끝남) 다시 읽는다. 진행 중 개수 변화로는 다시 읽지 않는다
- * (진행률은 만들기 카드가 폴링한다).
+ * (진행률은 만들기 카드에서 구독한다).
  */
 export function historyKey(datasetId: number, latest: DatasetBuild | null): string {
   return `${datasetId}:${latest?.id ?? 0}:${latest?.status ?? ""}`;

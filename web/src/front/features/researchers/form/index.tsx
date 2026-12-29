@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useCallback, useState, type FormEvent } from "react";
 import type { Procedure, Researcher, ResearcherGroup, ResearcherType } from "dualcontext_domain/common";
 import { Button } from "../../../components/ui/button";
 import { Checkbox, Input, Select } from "../../../components/ui/input";
@@ -13,7 +13,7 @@ import { DatasetSearchOptions } from "../../datasets/search-options";
 import { searchOptionProblems } from "../../datasets/search-options/model";
 import { CrawlerFields } from "../crawler/index";
 import { RSC } from "../resource";
-import { RoutingCard } from "../routing/index";
+import { RoutingCard, type RoutingCardProps } from "../routing/index";
 import { blank, toBody, toDraft, toForm, type Form } from "./model";
 
 type Props = {
@@ -21,6 +21,7 @@ type Props = {
   item: Researcher | null;
   procedures: Procedure[];
   groups: ResearcherGroup[];
+  researchers: Researcher[];
   /** 개별 라우터를 처음 켤 때 채울 LLM 단계의 기본 프롬프트(서버가 준다). */
   individualPrompt: string;
   /** 저장된 조사원을 알린다(목록을 다시 읽고, 새로 만든 것이면 그 뷰로 옮긴다). */
@@ -30,9 +31,20 @@ type Props = {
 };
 
 /** 조사원 하나의 편집 폼. 조사원이 바뀌면 부모가 key 로 새로 만든다(입력 상태가 이어지지 않게). */
-export function ResearcherForm({ item, procedures, groups, individualPrompt, onSaved, onDeleted, t }: Props) {
-  const [form, setForm] = useState<Form>(item ? toForm(item) : blank);
+export function ResearcherForm({ item, procedures, groups, researchers, individualPrompt, onSaved, onDeleted, t }: Props) {
+  const [form, setForm] = useState<Form>(() => item ? toForm(item) : blank);
   const [state, setState] = useState<"idle" | "saved" | "failed">("idle");
+  const applyRouting = useCallback<RoutingCardProps["onApply"]>((patch) =>
+    setForm((current) => ({
+      ...current,
+      ...(patch.description !== undefined ? { description: patch.description } : {}),
+      ...(patch.keywords !== undefined ? { keywords: patch.keywords.join(", ") } : {}),
+      ...(patch.routing !== undefined ? { routing: patch.routing ?? null } : {})
+    })), []);
+  const chooseDataset = useCallback((id: number | null) =>
+    setForm(current => ({ ...current, datasetId: id === null ? "" : String(id) })), []);
+  const editCrawler = useCallback((crawler: Form["crawler"]) =>
+    setForm(current => ({ ...current, crawler })), []);
   const usesDataset = form.type === "pgvector" || form.type === "hybrid";
 
   const set = <K extends keyof Form>(key: K, value: Form[K]) => setForm((current) => ({ ...current, [key]: value }));
@@ -96,7 +108,7 @@ export function ResearcherForm({ item, procedures, groups, individualPrompt, onS
           required={form.type === "hybrid"}
           datasetId={form.datasetId === "" ? null : Number(form.datasetId)}
           legacyTable={form.type === "pgvector" && form.datasetId === "" && form.table !== "" ? form.table : null}
-          onChange={(datasetId) => set("datasetId", datasetId === null ? "" : String(datasetId))}
+          onChange={chooseDataset}
           t={t}
         />
       )}
@@ -130,7 +142,7 @@ export function ResearcherForm({ item, procedures, groups, individualPrompt, onS
           <p className="max-w-3xl text-sm text-muted sm:col-span-2">{t[RSC.RESEARCHERS_CODEBASE_HINT_MESSAGE]}</p>
         </div>
       )}
-      {form.type === "crawler" && <CrawlerFields value={form.crawler} onChange={(next) => set("crawler", next)} id={form.id} t={t} />}
+      {form.type === "crawler" && <CrawlerFields value={form.crawler} onChange={editCrawler} id={form.id} t={t} />}
       <Field label={t[SHARED.COMMON_TOPK_LABEL]}><Input type="number" min={1} max={20} value={form.topK} onChange={(e) => set("topK", e.target.value)} /></Field>
       <fieldset className="grid gap-2 rounded-md border border-line p-3">
         <legend className="px-1 text-sm text-muted">{t[RSC.RESEARCHERS_PROCEDURES_LABEL]}</legend>
@@ -171,14 +183,9 @@ export function ResearcherForm({ item, procedures, groups, individualPrompt, onS
       </fieldset>
       <RoutingCard
         draft={toDraft(form)}
-        onApply={(patch) =>
-          setForm((current) => ({
-            ...current,
-            ...(patch.description !== undefined ? { description: patch.description } : {}),
-            ...(patch.keywords !== undefined ? { keywords: patch.keywords.join(", ") } : {}),
-            ...(patch.routing !== undefined ? { routing: patch.routing ?? null } : {})
-          }))
-        }
+        onApply={applyRouting}
+        researchers={researchers}
+        groups={groups}
         t={t}
       />
       <label className="flex items-center gap-2 text-sm"><Checkbox checked={form.enabled} onChange={(e) => set("enabled", e.target.checked)} />{t[SHARED.COMMON_ENABLED_LABEL]}</label>

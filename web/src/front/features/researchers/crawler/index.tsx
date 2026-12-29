@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { observe, share } from "../../../lib/changes";
+import { memo, useEffect, useState } from "react";
 import { Button } from "../../../components/ui/button";
 import { Input, Textarea } from "../../../components/ui/input";
 import { Field } from "../../../components/layout";
@@ -51,32 +52,37 @@ export function toCrawlerConfig(form: CrawlerForm, topK: number) {
 
 type Status = { status: "idle" | "running" | "ok" | "error"; running: boolean; pages: number; chunks: number; finishedAt: string | null; error: string | null };
 
-/** 저장된 크롤러 조사원의 캐시 상태와 「지금 크롤」「캐시 지우기」. 크롤이 도는 동안 2초마다 상태를 다시 읽는다. */
-function CrawlerStatus({ id, t }: { id: number; t: Texts }) {
+/** 저장된 크롤러 조사원의 캐시 상태와 「지금 크롤」「캐시 지우기」. */
+const CrawlerStatus = memo(function CrawlerStatus({ id, t }: { id: number; t: Texts }) {
   const [status, setStatus] = useState<Status | null>(null);
   const [failed, setFailed] = useState(false);
 
-  const load = async () => {
-    try {
-      setStatus(await api<Status>(`/researchers/${id}/crawl`));
-      setFailed(false);
-    } catch {
-      setFailed(true);
-    }
-  };
-  useEffect(() => void load(), [id]);
+  const [busy, setBusy] = useState(false);
   useEffect(() => {
-    if (!status?.running) return;
-    const timer = setInterval(() => void load(), 2000);
-    return () => clearInterval(timer);
-  }, [status?.running, id]);
+    if (busy) return;
+    let last: Status | null = null;
+    let retrying = false;
+    return observe(`crawl:${id}`, async signal => {
+      const next = await api<Status>(`/researchers/${id}/crawl`, { signal });
+      signal.throwIfAborted();
+      if (share(last, next) !== last) setStatus(last = next);
+      if (retrying) setFailed(false);
+      retrying = false;
+    }, {
+      fallback: () => Boolean(last?.running),
+      onError: () => { retrying = true; setFailed(true); }
+    }).stop;
+  }, [id, busy]);
 
   const act = async (method: "POST" | "DELETE") => {
+    setFailed(false);
+    setBusy(true);
     try {
       await api(`/researchers/${id}/crawl`, { method });
-      await load();
     } catch {
       setFailed(true);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -94,15 +100,15 @@ function CrawlerStatus({ id, t }: { id: number; t: Texts }) {
       )}
       {failed && <p role="alert" className="text-sm text-danger">{t[RSC.RESEARCHERS_CRAWLER_STATE_ERROR_ALERT]}</p>}
       <div className="flex gap-2">
-        <Button type="button" variant="outline" size="sm" disabled={status?.running} onClick={() => void act("POST")}>{t[RSC.RESEARCHERS_CRAWLER_CRAWLNOW_BUTTON]}</Button>
-        <Button type="button" variant="outline" size="sm" disabled={status?.running} onClick={() => void act("DELETE")}>{t[RSC.RESEARCHERS_CRAWLER_CLEAR_BUTTON]}</Button>
+        <Button type="button" variant="outline" size="sm" disabled={busy || status?.running} onClick={() => void act("POST")}>{t[RSC.RESEARCHERS_CRAWLER_CRAWLNOW_BUTTON]}</Button>
+        <Button type="button" variant="outline" size="sm" disabled={busy || status?.running} onClick={() => void act("DELETE")}>{t[RSC.RESEARCHERS_CRAWLER_CLEAR_BUTTON]}</Button>
       </div>
     </fieldset>
   );
-}
+});
 
 /** 타입 `crawler` 의 설정 입력 영역. 저장된 조사원(id 있음)이면 캐시 상태 패널도 보인다. */
-export function CrawlerFields({ value, onChange, id, t }: { value: CrawlerForm; onChange: (next: CrawlerForm) => void; id: number | null; t: Texts }) {
+export const CrawlerFields = memo(function CrawlerFields({ value, onChange, id, t }: { value: CrawlerForm; onChange: (next: CrawlerForm) => void; id: number | null; t: Texts }) {
   const set = (key: keyof CrawlerForm, next: string) => onChange({ ...value, [key]: next });
   const number = (key: keyof CrawlerForm, label: RSC, min: number, max: number, step?: number) => (
     <Field label={t[label]}><Input type="number" min={min} max={max} step={step} value={value[key]} onChange={(e) => set(key, e.target.value)} /></Field>
@@ -126,7 +132,7 @@ export function CrawlerFields({ value, onChange, id, t }: { value: CrawlerForm; 
         <Field label={t[RSC.RESEARCHERS_CRAWLER_INCLUDE_LABEL]}><Textarea rows={2} value={value.includePatterns} onChange={(e) => set("includePatterns", e.target.value)} /></Field>
         <Field label={t[RSC.RESEARCHERS_CRAWLER_EXCLUDE_LABEL]}><Textarea rows={2} value={value.excludePatterns} onChange={(e) => set("excludePatterns", e.target.value)} /></Field>
       </div>
-      {id === null ? <p className="text-sm text-muted">{t[RSC.RESEARCHERS_CRAWLER_SAVEFIRST_MESSAGE]}</p> : <CrawlerStatus id={id} t={t} />}
+      {id === null ? <p className="text-sm text-muted">{t[RSC.RESEARCHERS_CRAWLER_SAVEFIRST_MESSAGE]}</p> : <CrawlerStatus key={id} id={id} t={t} />}
     </div>
   );
-}
+});

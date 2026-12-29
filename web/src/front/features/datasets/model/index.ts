@@ -231,6 +231,8 @@ export function readinessAfter(dataset: Dataset, build: DatasetBuild): DatasetRe
 
 /** 목록의 데이터셋에 빌드 상태를 반영한다(latestBuild · readiness). */
 export function withBuild(list: Dataset[], build: DatasetBuild): Dataset[] {
+  const current = list.find(item => item.id === build.datasetId);
+  if (!current || current.latestBuild === build || (current.latestBuild && current.latestBuild.id > build.id)) return list;
   return list.map((item) => (item.id === build.datasetId ? { ...item, latestBuild: build, readiness: readinessAfter(item, build) } : item));
 }
 

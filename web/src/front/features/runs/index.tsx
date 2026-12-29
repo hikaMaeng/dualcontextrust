@@ -23,7 +23,7 @@ export function RunsView({ t }: { t: Texts }) {
     <section aria-labelledby="page-title" className="grid gap-4">
       <h1 id="page-title" className="text-2xl font-semibold">{t[RSC.RUNS_TITLE_TEXT]}</h1>
       {route.kind === "node" ? (
-        <NodeScreen key={`${route.id}:${route.key}`} id={route.id} nodeKey={route.key} t={t} />
+        <NodeScreen key={route.id} id={route.id} nodeKey={route.key} t={t} />
       ) : route.kind === "view" ? (
         <RunView key={route.id} id={route.id} t={t} />
       ) : route.kind === "composition" ? (

@@ -1,3 +1,5 @@
+import { memo } from "react";
+import type { RunGraph } from "../workbench/model";
 import { Button } from "../../../../components/ui/button";
 import type { Texts } from "../../../../i18n";
 import type { RunDetail } from "../../../../lib/run";
@@ -13,13 +15,13 @@ import { RunBudget } from "./budget";
 import { RunTokens } from "./tokens";
 import { RSC } from "./resource";
 
-type Props = { detail: RunDetail; phase: RunPhase; onRemove: () => void; t: Texts };
+type Props = { graph: RunGraph; detail: RunDetail; phase: RunPhase; onRemove: () => void; t: Texts };
 
 /**
  * 뷰 상단 요약. 질의는 잘라내지 않고 줄바꿈해 전부 보이고, 시각 · 상태 · 소요 시간은 한 줄 요약이며,
  * 진행 중이 아닐 때만 삭제 버튼이 있다. 실패 사유는 탭과 무관하게 항상 여기서 보인다.
  */
-export function RunSummary({ detail, phase, onRemove, t }: Props) {
+export const RunSummary = memo(function RunSummary({ graph, detail, phase, onRemove, t }: Props) {
   const stage = detail.stage === "answering" ? t[RSC.RUNS_STAGE_ANSWERING_STATUS] : t[RSC.RUNS_STAGE_AUGMENT_STATUS];
   return (
     <header className="grid gap-2">
@@ -50,11 +52,11 @@ export function RunSummary({ detail, phase, onRemove, t }: Props) {
         </span>
         <span>{t[SHARED.RUNS_DURATION_LABEL]}: {phase.running ? "-" : formatSeconds(detail.durationMs)}</span>
       </p>
-      <RunTokens detail={detail} t={t} />
-      <RunBudget detail={detail} t={t} />
+      <RunTokens graph={graph} detail={detail} t={t} />
+      <RunBudget graph={graph} detail={detail} t={t} />
       {detail.error && (
         <p role="alert" data-testid="run-error" className="rounded-md border border-line p-3 text-sm text-danger">{t[RSC.RUNS_FAILURE_LABEL]}: {detail.error}</p>
       )}
     </header>
   );
-}
+});

@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { ComponentProps } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -25,6 +26,6 @@ const components: ComponentProps<typeof Markdown>["components"] = {
   td: (props) => <td className="border border-line px-2 py-1" {...props} />
 };
 
-export function MarkdownText({ text }: { text: string }) {
+export const MarkdownText = memo(function MarkdownText({ text }: { text: string }) {
   return <Markdown remarkPlugins={plugins} components={components}>{text}</Markdown>;
-}
+});

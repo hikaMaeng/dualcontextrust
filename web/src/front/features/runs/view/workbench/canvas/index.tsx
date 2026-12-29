@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { Minus, Plus } from "lucide-react";
 import { Button } from "../../../../../components/ui/button";
 import type { Texts } from "../../../../../i18n";
@@ -9,7 +9,7 @@ import { groupTitle, nodeAriaLabel, nodeText, nodeTooltip, stateMark } from "./l
 import { CanvasNode } from "./node";
 import { RSC } from "./resource";
 
-type Props = { graph: RunGraph; query: string; selectedId: string | null; onSelect: (id: string) => void; t: Texts };
+type Props = { hidden: boolean; graph: RunGraph; query: string; selectedId: string | null; onSelect: (id: string) => void; t: Texts };
 
 /** 간선 종류마다 선 모양이 다르다(색 + 모양). */
 const edgeLook: Record<EdgeKind, { dash?: string; width: number; tone: string }> = {
@@ -32,11 +32,13 @@ const zoomStep = 0.15;
  * 분류 그래프마다 틀을 그려 도출 사유(질의 분해 · 평가 r)와 걸린 시간을 머리에 적는다. 노드를 고르면(클릭 · Enter · Space) 이웃과 간선이 강조되고
  * 상세는 오른쪽 패널이 보인다. 확대 · 축소 · 맞춤과 가로 · 세로 전환이 있고, 넘치면 스크롤한다(캔버스는 문서 방향과 무관하게 ltr).
  */
-export function RunCanvas({ graph, query, selectedId, onSelect, t }: Props) {
+export const RunCanvas = memo(function RunCanvas({ graph, query, selectedId, onSelect, t }: Props) {
   const [chosen, setChosen] = useState<Orientation | null>(null);
   const [zoom, setZoom] = useState<number | "fit">(1);
-  const ids = useMemo(() => graph.nodes.map((node) => node.id), [graph.nodes]);
-  const arranged = useMemo(() => arrangeEdges(graph.edges, graph.groups), [graph.edges, graph.groups]);
+  const topology = JSON.stringify([graph.nodes.map(node => node.id), graph.edges, graph.groups]);
+  const { ids, arranged } = useMemo(() => ({
+    ids: graph.nodes.map(node => node.id), arranged: arrangeEdges(graph.edges, graph.groups)
+  }), [topology]);
   const natural = useMemo(() => layoutGraph(ids, arranged), [ids, arranged]);
   const orientation = chosen ?? defaultOrientation(natural);
   const layout = useMemo(() => (orientation === "horizontal" ? natural : layoutGraph(ids, arranged, orientation)), [ids, arranged, natural, orientation]);
@@ -146,7 +148,11 @@ export function RunCanvas({ graph, query, selectedId, onSelect, t }: Props) {
             return (
               <CanvasNode
                 key={box.id}
-                node={node}
+                id={node.id}
+                kind={node.kind}
+                state={node.state}
+                outcome={node.item?.assessment?.outcome}
+                bold={Boolean(node.final || (node.kind === "item" && node.item?.top))}
                 box={box}
                 title={text.title}
                 sub={text.sub}
@@ -175,4 +181,5 @@ export function RunCanvas({ graph, query, selectedId, onSelect, t }: Props) {
       </ul>
     </section>
   );
-}
+}, (old, next) => next.hidden || (old.graph === next.graph && old.selectedId === next.selectedId &&
+  old.query === next.query && old.onSelect === next.onSelect && old.t === next.t));

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { memo, useEffect, useState, type FormEvent } from "react";
 import { Button } from "../../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../../components/ui/card";
 import { Checkbox, Input } from "../../../components/ui/input";
@@ -27,9 +27,6 @@ export function AiServerView({ t }: { t: Texts }) {
 
   if (!server) return state === "failed" ? <p role="alert" className="text-danger">{t[SHARED.COMMON_ERROR_ALERT]}</p> : null;
 
-  const edit = (kind: Kind, field: "baseUrl" | "model", value: string) => setServer({ ...server, [kind]: { ...server[kind], [field]: value } });
-  const editSecret = (kind: Kind, patch: Partial<Secrets[Kind]>) => setSecrets({ ...secrets, [kind]: { ...secrets[kind], ...patch } });
-
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     const part = (kind: Kind) => ({ baseUrl: server[kind].baseUrl, model: server[kind].model, ...secrets[kind], ...(kind === "chat" && server.chat.contextTokens !== undefined ? { contextTokens: server.chat.contextTokens } : {}) });
@@ -37,16 +34,6 @@ export function AiServerView({ t }: { t: Texts }) {
       setServer(await api<Server>("/ai-server", { method: "PUT", body: { embedding: part("embedding"), chat: part("chat") } }));
       setSecrets(noSecrets);
       setState("saved");
-    } catch {
-      setState("failed");
-    }
-  };
-
-  // 저장하지 않은 주소로는 불러올 수 없으므로 먼저 저장한 값을 쓴다(서버가 저장된 설정으로 호출한다).
-  const loadModels = async (kind: Kind) => {
-    try {
-      setModels({ ...models, [kind]: (await api<{ models: string[] }>(`/ai-server/models?kind=${kind}`)).models });
-      setState("idle");
     } catch {
       setState("failed");
     }
@@ -64,38 +51,8 @@ export function AiServerView({ t }: { t: Texts }) {
       <p className="max-w-3xl text-sm text-muted">{t[RSC.AISERVER_HINT_MESSAGE]}</p>
       <form onSubmit={submit} className="grid gap-4" aria-labelledby="aiserver-title">
         {sections.map(({ kind, heading }) => (
-          <Card key={kind} role="group" aria-labelledby={`${kind}-heading`}>
-            <CardHeader><CardTitle id={`${kind}-heading`}>{heading}</CardTitle></CardHeader>
-            <CardContent className="grid gap-3">
-              <Field label={t[RSC.AISERVER_URL_LABEL]}>
-                <Input data-testid={`${kind}-url`} value={server[kind].baseUrl} onChange={(e) => edit(kind, "baseUrl", e.target.value)} />
-              </Field>
-              <Field label={t[RSC.AISERVER_MODEL_LABEL]}>
-                <Input data-testid={`${kind}-model`} list={`${kind}-models`} value={server[kind].model} onChange={(e) => edit(kind, "model", e.target.value)} />
-              </Field>
-              <datalist id={`${kind}-models`}>
-                {models[kind].map((id) => <option key={id} value={id} />)}
-              </datalist>
-              {kind === "chat" && server.chat.contextTokens !== undefined && (
-                <div className="grid gap-1">
-                  <Field label={t[RSC.AISERVER_CONTEXT_LABEL]}>
-                    <Input data-testid="chat-context" type="number" min={0} step={1000} aria-describedby="chat-context-hint" value={server.chat.contextTokens} onChange={(e) => setServer({ ...server, chat: { ...server.chat, contextTokens: Number(e.target.value) } })} />
-                  </Field>
-                  <p id="chat-context-hint" className="text-xs text-muted">{t[RSC.AISERVER_CONTEXT_HINT_MESSAGE]}</p>
-                </div>
-              )}
-              <Field label={t[RSC.AISERVER_KEY_LABEL]}>
-                <Input type="password" autoComplete="off" value={secrets[kind].apiKey} onChange={(e) => editSecret(kind, { apiKey: e.target.value })} />
-              </Field>
-              {server[kind].hasApiKey && (
-                <div className="flex items-center gap-4 text-sm">
-                  <p role="status" className="text-muted">{t[RSC.AISERVER_KEYSET_STATUS]}</p>
-                  <label className="flex items-center gap-2"><Checkbox checked={secrets[kind].clearApiKey} onChange={(e) => editSecret(kind, { clearApiKey: e.target.checked })} />{t[RSC.AISERVER_KEYCLEAR_LABEL]}</label>
-                </div>
-              )}
-              <Button type="button" variant="outline" size="sm" className="justify-self-start" onClick={() => void loadModels(kind)}>{t[RSC.AISERVER_MODELS_BUTTON]}</Button>
-            </CardContent>
-          </Card>
+          <ServerCard key={kind} kind={kind} heading={heading} endpoint={server[kind]} secret={secrets[kind]}
+            models={models[kind]} setServer={setServer} setSecrets={setSecrets} setModels={setModels} setState={setState} t={t} />
         ))}
         <div className="flex items-center gap-3">
           <Button type="submit">{t[SHARED.COMMON_SAVE_BUTTON]}</Button>
@@ -106,3 +63,60 @@ export function AiServerView({ t }: { t: Texts }) {
     </section>
   );
 }
+
+type Setter<T> = React.Dispatch<React.SetStateAction<T>>;
+
+const ServerCard = memo(function ServerCard({ kind, heading, endpoint, secret, models, setServer, setSecrets, setModels, setState, t }: {
+  kind: Kind; heading: string; endpoint: Endpoint; secret: Secrets[Kind]; models: string[]; t: Texts;
+  setServer: Setter<Server | null>; setSecrets: Setter<Secrets>; setModels: Setter<Record<Kind, string[]>>;
+  setState: Setter<"idle" | "saved" | "failed">;
+}) {
+  const edit = (patch: Partial<Endpoint>) => setServer(all => all && ({ ...all, [kind]: { ...all[kind], ...patch } }));
+  const editSecret = (patch: Partial<Secrets[Kind]>) => setSecrets(all => ({ ...all, [kind]: { ...all[kind], ...patch } }));
+
+  // 저장하지 않은 주소로는 불러올 수 없으므로 먼저 저장한 값을 쓴다(서버가 저장된 설정으로 호출한다).
+  const loadModels = async (kind: Kind) => {
+    try {
+      const result = await api<{ models: string[] }>(`/ai-server/models?kind=${kind}`);
+      setModels(all => ({ ...all, [kind]: result.models }));
+      setState("idle");
+    } catch {
+      setState("failed");
+    }
+  };
+
+  return (
+    <Card key={kind} role="group" aria-labelledby={`${kind}-heading`}>
+      <CardHeader><CardTitle id={`${kind}-heading`}>{heading}</CardTitle></CardHeader>
+      <CardContent className="grid gap-3">
+        <Field label={t[RSC.AISERVER_URL_LABEL]}>
+          <Input data-testid={`${kind}-url`} value={endpoint.baseUrl} onChange={(e) => edit({ baseUrl: e.target.value })} />
+        </Field>
+        <Field label={t[RSC.AISERVER_MODEL_LABEL]}>
+          <Input data-testid={`${kind}-model`} list={`${kind}-models`} value={endpoint.model} onChange={(e) => edit({ model: e.target.value })} />
+        </Field>
+        <datalist id={`${kind}-models`}>
+          {models.map((id) => <option key={id} value={id} />)}
+        </datalist>
+        {kind === "chat" && endpoint.contextTokens !== undefined && (
+          <div className="grid gap-1">
+            <Field label={t[RSC.AISERVER_CONTEXT_LABEL]}>
+              <Input data-testid="chat-context" type="number" min={0} step={1000} aria-describedby="chat-context-hint" value={endpoint.contextTokens} onChange={(e) => edit({ contextTokens: Number(e.target.value) })} />
+            </Field>
+            <p id="chat-context-hint" className="text-xs text-muted">{t[RSC.AISERVER_CONTEXT_HINT_MESSAGE]}</p>
+          </div>
+        )}
+        <Field label={t[RSC.AISERVER_KEY_LABEL]}>
+          <Input type="password" autoComplete="off" value={secret.apiKey} onChange={(e) => editSecret({ apiKey: e.target.value })} />
+        </Field>
+        {endpoint.hasApiKey && (
+          <div className="flex items-center gap-4 text-sm">
+            <p role="status" className="text-muted">{t[RSC.AISERVER_KEYSET_STATUS]}</p>
+            <label className="flex items-center gap-2"><Checkbox checked={secret.clearApiKey} onChange={(e) => editSecret({ clearApiKey: e.target.checked })} />{t[RSC.AISERVER_KEYCLEAR_LABEL]}</label>
+          </div>
+        )}
+        <Button type="button" variant="outline" size="sm" className="justify-self-start" onClick={() => void loadModels(kind)}>{t[RSC.AISERVER_MODELS_BUTTON]}</Button>
+      </CardContent>
+    </Card>
+  );
+});

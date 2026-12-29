@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { RunItemTokens } from "./tokens";
 import type { Texts } from "../../../../i18n";
 import type { RunListItem } from "../../api/types";
@@ -12,7 +13,7 @@ import { RSC } from "./resource";
  * 실행 로그 2줄 항목(링크). 1줄은 `#번호 일시 | 질의`(+ 작은 상태 표시), 2줄은 선택된 조사원들이다.
  * 두 줄 모두 줄바꿈 없이 한 줄로 자르고 엘립시스로 줄이며, 전체 내용은 title 과 접근 가능한 이름으로 남는다.
  */
-export function RunItem({ item, t }: { item: RunListItem; t: Texts }) {
+export const RunItem = memo(function RunItem({ item, t }: { item: RunListItem; t: Texts }) {
   const researchers = joinNames(item.researchers);
   return (
     <li>
@@ -46,4 +47,4 @@ export function RunItem({ item, t }: { item: RunListItem; t: Texts }) {
       </a>
     </li>
   );
-}
+});

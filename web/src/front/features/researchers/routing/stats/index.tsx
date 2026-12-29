@@ -11,7 +11,7 @@ import { RSC } from "./resource";
 export function StatsSection({ store, t }: { store: RoutingStore; t: Texts }) {
   const { stats, status } = useModel(store.stats).value;
   const items = useModel(store.queries).value.items;
-  const draft = useModel(store.draft).value;
+  const draft = store.draft.value;
   return (
     <Section name="stats" title={t[RSC.RESEARCHERS_ROUTING_STATS_HEADING_TEXT]} hint={t[RSC.RESEARCHERS_ROUTING_STATS_HINT_MESSAGE]}>
       <div>

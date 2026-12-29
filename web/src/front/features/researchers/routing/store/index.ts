@@ -1,4 +1,4 @@
-import type { Researcher, ResearcherDraft, RoutingQueryInput } from "dualcontext_domain/common";
+import type { ResearcherGroup, Researcher, ResearcherDraft, RoutingQueryInput } from "dualcontext_domain/common";
 import { createAuthoringApi, type AuthoringApi } from "../api/index";
 import { DraftModel } from "../draft/store";
 import { FindingsModel } from "../findings/store";
@@ -84,10 +84,12 @@ export class RoutingStore {
   }
 
   /** 처음 붙을 때 한 번: 질의 · 조사원 목록 · 기록 · 운영 정보를 읽고 첫 계산을 예약한다. */
-  async start(): Promise<void> {
+  async start(researchers?: Researcher[], groups?: ResearcherGroup[]): Promise<void> {
+    if (researchers) this.researchers.set(researchers);
+    this.findings.groups = groups;
     if (this.loaded) return;
     this.loaded = true;
-    void this.api.researchers().then((list: Researcher[]) => this.researchers.set(list.map(({ id, name }) => ({ id, name }))), () => undefined);
+    if (!researchers) void this.api.researchers().then((list: Researcher[]) => this.researchers.set(list.map(({ id, name }) => ({ id, name }))), () => undefined);
     await this.queries.load();
     if (this.adopted.length > 0 && this.draft.value.id !== null) {
       const inputs = this.adopted;

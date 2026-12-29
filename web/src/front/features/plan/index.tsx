@@ -20,6 +20,17 @@ type SaveState = { kind: "idle" } | { kind: "saved" } | { kind: "failed"; messag
  * 설정 값은 이 화면만 읽는 서버 캐시라 다른 관리 화면(router · writers)처럼 화면의 로컬 상태로 둔다.
  */
 export function PlanView({ t }: { t: Texts }) {
+  return (
+    <section aria-labelledby="page-title" className="grid gap-4">
+      <h1 id="page-title" className="text-2xl font-semibold">{t[RSC.PLAN_TITLE_TEXT]}</h1>
+      <p className="max-w-3xl text-sm text-muted">{t[RSC.PLAN_HINT_MESSAGE]}</p>
+      <GraphEditor t={t} />
+      <PlanSettings t={t} />
+    </section>
+  );
+}
+
+function PlanSettings({ t }: { t: Texts }) {
   const [config, setConfig] = useState<ContextPlanConfig | null>(null);
   const [defaults, setDefaults] = useState<PlanDefaults | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -54,31 +65,26 @@ export function PlanView({ t }: { t: Texts }) {
   };
 
   return (
-    <section aria-labelledby="page-title" className="grid gap-4">
-      <h1 id="page-title" className="text-2xl font-semibold">{t[RSC.PLAN_TITLE_TEXT]}</h1>
-      <p className="max-w-3xl text-sm text-muted">{t[RSC.PLAN_HINT_MESSAGE]}</p>
-      <GraphEditor t={t} />
-      <form onSubmit={submit} className="grid gap-4" aria-labelledby="page-title" data-testid="plan-form">
-        <ModeChoice mode={config.mode} t={t} onChange={(mode) => patch({ mode })} />
-        <LimitsEditor config={config} t={t} onChange={patch} />
-        <GapChoice value={config.gapCheck} t={t} onChange={(gapCheck) => patch({ gapCheck })} />
-        <ReevaluateEditor
-          config={config.reevaluate}
-          active={config.mode === "reevaluate"}
-          t={t}
-          onChange={(next) => patch({ reevaluate: { ...config.reevaluate, ...next } })}
-        />
-        <PromptsEditor prompts={config.prompts} defaults={defaults.prompts} t={t} onChange={(key, value) => patch({ prompts: { ...config.prompts, [key]: value } })} />
-        <div className="flex flex-wrap items-center gap-3">
-          <Button type="submit" data-testid="plan-save">{t[SHARED.COMMON_SAVE_BUTTON]}</Button>
-          {save.kind === "saved" && <p role="status" data-testid="plan-saved" className="text-sm text-muted">{t[SHARED.COMMON_SAVED_STATUS]}</p>}
-          {save.kind === "failed" && (
-            <p role="alert" data-testid="plan-error" className="max-h-48 w-full overflow-auto whitespace-pre-wrap break-words text-sm text-danger">
-              {save.message === null ? t[SHARED.COMMON_ERROR_ALERT] : `${t[RSC.PLAN_INVALID_ALERT]}: ${save.message}`}
-            </p>
-          )}
-        </div>
-      </form>
-    </section>
+    <form onSubmit={submit} className="grid gap-4" aria-labelledby="page-title" data-testid="plan-form">
+      <ModeChoice mode={config.mode} t={t} onChange={(mode) => patch({ mode })} />
+      <LimitsEditor config={config} t={t} onChange={patch} />
+      <GapChoice value={config.gapCheck} t={t} onChange={(gapCheck) => patch({ gapCheck })} />
+      <ReevaluateEditor
+        config={config.reevaluate}
+        active={config.mode === "reevaluate"}
+        t={t}
+        onChange={(next) => patch({ reevaluate: { ...config.reevaluate, ...next } })}
+      />
+      <PromptsEditor prompts={config.prompts} defaults={defaults.prompts} t={t} onChange={(key, value) => patch({ prompts: { ...config.prompts, [key]: value } })} />
+      <div className="flex flex-wrap items-center gap-3">
+        <Button type="submit" data-testid="plan-save">{t[SHARED.COMMON_SAVE_BUTTON]}</Button>
+        {save.kind === "saved" && <p role="status" data-testid="plan-saved" className="text-sm text-muted">{t[SHARED.COMMON_SAVED_STATUS]}</p>}
+        {save.kind === "failed" && (
+          <p role="alert" data-testid="plan-error" className="max-h-48 w-full overflow-auto whitespace-pre-wrap break-words text-sm text-danger">
+            {save.message === null ? t[SHARED.COMMON_ERROR_ALERT] : `${t[RSC.PLAN_INVALID_ALERT]}: ${save.message}`}
+          </p>
+        )}
+      </div>
+    </form>
   );
 }

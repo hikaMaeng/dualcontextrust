@@ -1,5 +1,5 @@
 import type { Project } from "dualcontext_domain/front";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import type { Texts } from "../../i18n";
@@ -48,6 +48,24 @@ export function ProjectMembers({ project, owner, t }: { project: Project; owner:
     }
   }
 
+  const list = useMemo(() => (
+    <ul aria-labelledby="members-title" aria-live="polite" aria-busy={busy || (!members && !error)}
+      className="divide-y divide-line rounded-lg border border-line bg-card text-sm">
+      <li className="flex items-center justify-between gap-3 p-4">
+        <bdi className="break-all">{owner}</bdi>
+        <span className="shrink-0 text-muted">{t["app.members.owner"]}</span>
+      </li>
+      {members?.map((address) => (
+        <li key={address} className="flex items-center justify-between gap-3 p-4">
+          <bdi className="break-all">{address}</bdi>
+          <Button variant="outline" size="sm" className="shrink-0 hover:text-danger" disabled={busy}
+            onClick={() => void change("DELETE", address)}>{t["app.members.remove"]}</Button>
+        </li>
+      ))}
+    </ul>
+
+  ), [members, busy, error, owner, t, url]);
+
   return (
     <section className="grid max-w-2xl gap-5" aria-labelledby="members-title">
       <header className="grid gap-1">
@@ -70,20 +88,7 @@ export function ProjectMembers({ project, owner, t }: { project: Project; owner:
         {!members && <Button variant="outline" onClick={() => setRetry(retry + 1)}>{t["app.members.retry"]}</Button>}
       </div>}
       {!members && !error && <progress aria-labelledby="members-title" />}
-      <ul aria-labelledby="members-title" aria-live="polite" aria-busy={busy || (!members && !error)}
-        className="divide-y divide-line rounded-lg border border-line bg-card text-sm">
-        <li className="flex items-center justify-between gap-3 p-4">
-          <bdi className="break-all">{owner}</bdi>
-          <span className="shrink-0 text-muted">{t["app.members.owner"]}</span>
-        </li>
-        {members?.map((address) => (
-          <li key={address} className="flex items-center justify-between gap-3 p-4">
-            <bdi className="break-all">{address}</bdi>
-            <Button variant="outline" size="sm" className="shrink-0 hover:text-danger" disabled={busy}
-              onClick={() => void change("DELETE", address)}>{t["app.members.remove"]}</Button>
-          </li>
-        ))}
-      </ul>
+      {list}
       {members?.length === 0 && <p role="status" className="text-sm text-muted">{t["app.members.empty"]}</p>}
     </section>
   );

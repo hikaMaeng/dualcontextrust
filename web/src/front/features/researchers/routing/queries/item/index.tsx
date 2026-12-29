@@ -1,4 +1,5 @@
-import { useState } from "react";
+import type { QueriesModel } from "../store";
+import { memo, useState } from "react";
 import type { RoutingExpectation, RoutingQueryPatch, RoutingQueryPurpose } from "dualcontext_domain/common";
 import { Button } from "../../../../../components/ui/button";
 import { Input, Select } from "../../../../../components/ui/input";
@@ -12,13 +13,14 @@ type Props = {
   item: QueryItem;
   index: number;
   names: Map<number, string>;
-  onUpdate: (patch: RoutingQueryPatch) => void;
-  onRemove: () => void;
+  queries: QueriesModel;
   t: Texts;
 };
 
 /** 점검 질의 한 줄: 종류(읽기), 글 · 기대(라벨) · 목적(조정/확인) 편집, 삭제. 공통 세트는 읽기 전용이다. */
-export function QueryRow({ item, index, names, onUpdate, onRemove, t }: Props) {
+export const QueryRow = memo(function QueryRow({ item, index, names, queries, t }: Props) {
+  const onUpdate = (patch: RoutingQueryPatch) => void queries.update(index, patch);
+  const onRemove = () => void queries.remove(index);
   // 글 편집 중의 값. 칸을 떠날 때(blur) 저장한다. 수명: 이 줄.
   const [text, setText] = useState(item.text);
   const id = `routing-query-${index}`;
@@ -57,4 +59,4 @@ export function QueryRow({ item, index, names, onUpdate, onRemove, t }: Props) {
       <EvidenceList evidence={item.source.evidence ?? []} testId="routing-query-evidence" t={t} />
     </li>
   );
-}
+});

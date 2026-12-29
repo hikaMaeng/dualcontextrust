@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import type { Dataset, DatasetBuild, SourceRevision } from "dualcontext_domain/common";
 import type { Texts } from "../../../../i18n";
 import { datasetsApi } from "../../client";
@@ -16,9 +16,9 @@ const revisionKeys: Record<SourceRevision["kind"], RSC> = {
 
 /**
  * 빌드 이력(`GET /datasets/:id/builds`, 새것 먼저 10개): 상태 · 개수 · 실패 이유 · 출처 revision · 시각. 활성 빌드에 표시.
- * 최신 빌드가 바뀌거나 끝날 때 다시 읽는다(진행률은 만들기 카드가 폴링한다).
+ * 최신 빌드가 바뀌거나 끝날 때 다시 읽는다(진행률은 만들기 카드에서 구독한다).
  */
-export function BuildHistory({ dataset, t }: { dataset: Dataset; t: Texts }) {
+export const BuildHistory = memo(function BuildHistory({ dataset, t }: { dataset: Dataset; t: Texts }) {
   /** 이력 목록. 키: historyKey(데이터셋 · 최신 빌드 id · 상태) · 범위: 이 카드 · 상한: 10개 · 비우는 주체: 다음 읽기가 덮어쓴다. */
   const [history, setHistory] = useState<{ status: "loading" | "ready" | "failed"; items: DatasetBuild[]; error?: unknown }>({ status: "loading", items: [] });
   const key = historyKey(dataset.id, dataset.latestBuild);
@@ -79,4 +79,4 @@ export function BuildHistory({ dataset, t }: { dataset: Dataset; t: Texts }) {
       )}
     </div>
   );
-}
+});

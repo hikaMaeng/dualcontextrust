@@ -1,5 +1,5 @@
-import { useEffect, useMemo } from "react";
-import type { ResearcherDraft } from "dualcontext_domain/common";
+import { memo, useLayoutEffect, useEffect, useSyncExternalStore, useMemo } from "react";
+import type { Researcher, ResearcherGroup, ResearcherDraft } from "dualcontext_domain/common";
 import type { Texts } from "../../../i18n";
 import { DraftSection } from "./draft/index";
 import { FindingsSection } from "./findings/index";
@@ -23,16 +23,29 @@ import { storeFor, storeKey } from "./store/index";
  */
 export type RoutingCardProps = {
   draft: ResearcherDraft;
+  researchers: Researcher[];
+  groups: ResearcherGroup[];
   onApply: (patch: Partial<Pick<ResearcherDraft, "description" | "keywords" | "routing">>) => void;
   t: Texts;
 };
 
-export function RoutingCard({ draft, onApply, t }: RoutingCardProps) {
+export function RoutingCard({ draft, onApply, researchers, groups, t }: RoutingCardProps) {
   const key = storeKey(draft);
   // 상점은 조사원(키)마다 하나다. 초안 내용 변화는 아래 setDraft 가 전한다.
   const store = useMemo(() => storeFor(draft), [key]);
-  useEffect(() => store.setDraft(draft));
-  useEffect(() => void store.start(), [store]);
+  useLayoutEffect(() => store.setDraft(draft), [store, draft]);
+  useEffect(() => void store.start(researchers, groups), [store, researchers, groups]);
+  return <RoutingSections store={store} onApply={onApply} t={t} />;
+}
+
+type SectionProps = Pick<RoutingCardProps, "onApply" | "t"> & { store: ReturnType<typeof storeFor> };
+
+function Profile({ store, onApply, t }: SectionProps) {
+  const routing = useSyncExternalStore(store.draft.subscribe, () => store.draft.value.routing);
+  return <ProfileSection routing={routing} onApply={(routing) => onApply({ routing })} t={t} />;
+}
+
+const RoutingSections = memo(function RoutingSections({ store, onApply, t }: SectionProps) {
 
   return (
     <fieldset data-testid="researcher-routing-card" className="grid gap-3 rounded-md border border-line p-3">
@@ -40,14 +53,14 @@ export function RoutingCard({ draft, onApply, t }: RoutingCardProps) {
       <p className="max-w-3xl text-sm text-muted">{t[RSC.RESEARCHERS_ROUTING_HINT_MESSAGE]}</p>
       <LintSection store={store} t={t} />
       <DraftSection store={store} onApply={onApply} t={t} />
-      <ProfileSection routing={draft.routing} onApply={(routing) => onApply({ routing })} t={t} />
+      <Profile store={store} onApply={onApply} t={t} />
       <QueriesSection store={store} t={t} />
       <LiveSection store={store} t={t} />
       <PreviewSection store={store} t={t} />
       <CheckSection store={store} t={t} />
       <ImproveSection store={store} onApply={onApply} t={t} />
-      {draft.id !== null && <StatsSection store={store} t={t} />}
+      {store.draft.value.id !== null && <StatsSection store={store} t={t} />}
       <FindingsSection store={store} t={t} />
     </fieldset>
   );
-}
+});

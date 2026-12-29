@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { maxCheckRepeats, type RoutingCheckStage, type RoutingCheckStatus } from "dualcontext_domain/common";
 import { TokenBadges } from "../../../../components/token-usage/badge";
 import { Button } from "../../../../components/ui/button";
@@ -30,6 +31,7 @@ export const checkStatusText: Record<RoutingCheckStatus, RSC> = {
  * 설정이 바뀐 기록의 「오래됨」과 같은 세트 다시 돌리기.
  */
 export function CheckSection({ store, t }: { store: RoutingStore; t: Texts }) {
+  useEffect(() => store.check.attach(), [store]);
   const check = useModel(store.check).value;
   const draft = useModel(store.draft).value;
   const queryCount = useModel(store.queries).value.items.length;

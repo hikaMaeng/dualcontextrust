@@ -60,7 +60,7 @@ function Neighbors({ label, nodes, onSelect, t, testId }: { label: string; nodes
 
 /**
  * 오른쪽 노드 상세 패널: 머리(종류 · 이름 · 상태 · 소요, 확대 · 새 창으로 열기, 앞 · 뒤 노드 링크)와 종류별 본문.
- * 서버의 노드 상세 문서(프롬프트 · 라우팅 · 조사원 · 참고 컨텍스트 …)는 노드를 고를 때 읽고(실행 중이면 주기적으로 다시), 없으면 계획 기록과
+ * 서버의 노드 상세 문서(프롬프트 · 라우팅 · 조사원 · 참고 컨텍스트 …)는 노드를 고를 때 읽고(저장 버전이 바뀌거나 종료되면 다시), 없으면 계획 기록과
  * 실행 행으로 보일 수 있는 것만 보인다. 확대하면(data-expanded) 긴 본문의 높이 제한이 풀린다.
  */
 export function NodePanel({ run, graph, nodeId, running, expanded, onToggleExpand, onSelect, t }: Props) {

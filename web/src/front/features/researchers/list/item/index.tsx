@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { Procedure, Researcher } from "dualcontext_domain/common";
 import type { Texts } from "../../../../i18n";
 import { ReadinessBadge } from "../../../datasets/readiness-badge";
@@ -31,7 +32,7 @@ type Props = { item: Researcher; procedures: Procedure[]; selected?: boolean; t:
  * 조사원 2줄 항목(링크). 1줄은 `이름 | 유형`(+ 비활성 · 개별 라우터 표시), 2줄은 `출처 · 연결된 프로시저 수 · 기본 프로시저 · 키워드`다.
  * 두 줄 모두 줄바꿈 없이 한 줄로 자르고 엘립시스로 줄이며, 전체 내용은 title 과 접근 가능한 이름으로 남는다.
  */
-export function ResearcherItem({ item, procedures, selected, t }: Props) {
+export const ResearcherItem = memo(function ResearcherItem({ item, procedures, selected, t }: Props) {
   const source = summarizeSource(item);
   const defaultName = procedures.find((procedure) => procedure.id === item.defaultProcedureId)?.name;
   const parts = [
@@ -62,4 +63,4 @@ export function ResearcherItem({ item, procedures, selected, t }: Props) {
       </a>
     </li>
   );
-}
+});

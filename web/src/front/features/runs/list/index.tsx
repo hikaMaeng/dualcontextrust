@@ -21,10 +21,10 @@ export function RunList({ query, onQuery, t }: Props) {
 
   // 지워서 쪽이 줄어든 경우처럼 현재 쪽이 범위를 벗어나면 마지막 쪽으로 당긴다.
   useEffect(() => {
-    if (!data || data.total === 0) return;
+    if (loading || failed || !data || data.total === 0) return;
     const clamped = clampPage(query.page, data.total, data.pageSize);
     if (clamped !== query.page) onQuery({ ...query, page: clamped });
-  }, [data, query, onQuery]);
+  }, [data, query, onQuery, loading, failed]);
 
   return (
     <div className="grid gap-4">

@@ -199,20 +199,25 @@ pub(super) fn native(
             nodes.insert(format!("answer:{endpoint}"));
         }
     }
+    let mut node_versions = BTreeMap::<String, Vec<&Value>>::new();
     for phase in telemetry::phases(&activity) {
-        nodes.extend(
-            array(&phase["nodeKeys"])
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned),
-        );
-        nodes.extend(
-            array(&phase["usage"])
-                .iter()
-                .filter(|call| call["kind"] == "chat")
-                .filter_map(|call| call["node"].as_str())
-                .map(str::to_owned),
-        );
+        let keys = array(&phase["nodeKeys"])
+            .iter()
+            .filter_map(Value::as_str)
+            .chain(
+                array(&phase["usage"])
+                    .iter()
+                    .filter(|call| call["kind"] == "chat")
+                    .filter_map(|call| call["node"].as_str()),
+            )
+            .collect::<BTreeSet<_>>();
+        for key in keys {
+            nodes.insert(key.to_owned());
+            node_versions
+                .entry(key.to_owned())
+                .or_default()
+                .push(&phase["at"]);
+        }
     }
     json!({
         "id":id,"createdAt":created_at,"query":request["query"],"source":source,
@@ -225,7 +230,7 @@ pub(super) fn native(
             "plan":plan_config,"chat":job["ai"]["chat"],"embedding":job["ai"]["embedding"]},
         "pairs":pairs,"context":context,
         "answers":answers,"plan":plan,"planProgress":first(&[&final_result["planProgress"],&progress]),
-        "usage":usage,"budget":first(&[&final_result["budget"],&activity["write"]["budget"]]),"nodes":nodes,
+        "usage":usage,"budget":first(&[&final_result["budget"],&activity["write"]["budget"]]),"nodes":nodes,"nodeVersions":node_versions,
         "writer":if final_result["writer"].is_null() { json!({"mode":writer["mode"],"calls":0}) } else {final_result["writer"].clone()}
     })
 }

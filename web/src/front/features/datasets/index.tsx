@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { memo, useCallback, useMemo, useEffect, useState } from "react";
 import type { Dataset, DatasetBuild } from "dualcontext_domain/common";
 import { Field } from "../../components/layout";
 import { Input } from "../../components/ui/input";
@@ -48,7 +48,7 @@ export type DatasetSectionProps = {
 /** 미리보기 요청을 보내기 전 기다리는 시간(입력 중 연속 요청을 줄인다). */
 const previewDelayMs = 500;
 
-export function DatasetSection({ datasetId, required, legacyTable, onChange, t }: DatasetSectionProps) {
+export const DatasetSection = memo(function DatasetSection({ datasetId, required, legacyTable, onChange, t }: DatasetSectionProps) {
   /** 데이터셋 목록. 키: 데이터셋 id · 범위: 이 영역 · 수명: 폼이 열려 있는 동안 · 상한: 서버 목록 크기 · 비우는 주체: 언마운트. */
   const [datasets, setDatasets] = useState<Dataset[] | null>(null);
   const [listStatus, setListStatus] = useState<"loading" | "ready" | "failed">("loading");
@@ -128,6 +128,57 @@ export function DatasetSection({ datasetId, required, legacyTable, onChange, t }
     return result;
   };
 
+  const picker = useMemo(() => (
+    <DatasetPicker
+      required={required}
+      datasets={datasets}
+      listStatus={listStatus}
+      selected={selected}
+      legacyTable={datasetId === null ? legacyTable : null}
+      mode={mode}
+      onSelect={onChange}
+      onNew={() => {
+        setDraft(blankDraft());
+        setMode("new");
+      }}
+      onEdit={() => {
+        if (selected === null) return;
+        setDraft(draftFromDataset(selected));
+        setMode("edit");
+      }}
+      onClose={() => setMode("view")}
+      onBuild={onBuild}
+      onDeleted={(id) => {
+        setDatasets((list) => (list === null ? list : list.filter((item) => item.id !== id)));
+        if (id === datasetId) onChange(null);
+      }}
+      t={t}
+    />
+  ), [required, datasets, listStatus, selected, datasetId, legacyTable, mode, onChange, onBuild, t]);
+
+  const source = useMemo(() => (
+    <SourceCard draft={draft} update={update} preview={preview} t={t} />
+  ), [draft.kind, draft.sources, draft.limits, preview, update, t]);
+
+  const mapping = useMemo(() => (
+    <MappingCard mapping={draft.mapping} preview={previewData} onChange={(mapping) => update((current) => ({ ...current, mapping }))} t={t} />
+  ), [draft.mapping, previewData, update, t]);
+
+  const chunking = useMemo(() => (
+    <ChunkingCard
+      chunking={draft.chunking}
+      kind={draft.kind}
+      embeddingModel={draft.embedding.model}
+      preview={preview}
+      onChange={(chunking) => update((current) => ({ ...current, chunking }))}
+      t={t}
+    />
+  ), [draft.chunking, draft.kind, draft.embedding.model, preview, update, t]);
+
+  const embedding = useMemo(() => (
+    <EmbeddingCard embedding={draft.embedding} kind={draft.kind} onChange={(embedding) => update((current) => ({ ...current, embedding }))} t={t} />
+  ), [draft.embedding, draft.kind, update, t]);
+
   return (
     <fieldset
       data-testid="researcher-dataset"
@@ -139,47 +190,16 @@ export function DatasetSection({ datasetId, required, legacyTable, onChange, t }
     >
       <legend className="px-1 text-sm text-muted">{t[RSC.DATASETS_SECTION_TITLE_TEXT]}</legend>
       <p className="max-w-3xl text-sm text-muted">{t[RSC.DATASETS_SECTION_INTRO_MESSAGE]}</p>
-      <DatasetPicker
-        required={required}
-        datasets={datasets}
-        listStatus={listStatus}
-        selected={selected}
-        legacyTable={datasetId === null ? legacyTable : null}
-        mode={mode}
-        onSelect={onChange}
-        onNew={() => {
-          setDraft(blankDraft());
-          setMode("new");
-        }}
-        onEdit={() => {
-          if (selected === null) return;
-          setDraft(draftFromDataset(selected));
-          setMode("edit");
-        }}
-        onClose={() => setMode("view")}
-        onBuild={onBuild}
-        onDeleted={(id) => {
-          setDatasets((list) => (list === null ? list : list.filter((item) => item.id !== id)));
-          if (id === datasetId) onChange(null);
-        }}
-        t={t}
-      />
+      {picker}
       {mode === "view" && selected !== null && (
         <BuildCard dataset={selected} editing={false} dirty={false} problems={[]} estimatedChunks={null} onSave={save} onBuild={onBuild} onRefresh={onRefresh} t={t} />
       )}
       {mode !== "view" && (
         <div role="group" aria-label={t[RSC.DATASETS_SECTION_CARDS_LABEL]} data-testid="dataset-editor" data-mode={mode} className="grid min-w-0 gap-4">
-          <SourceCard draft={draft} update={update} preview={preview} t={t} />
-          <MappingCard mapping={draft.mapping} preview={previewData} onChange={(mapping) => update((current) => ({ ...current, mapping }))} t={t} />
-          <ChunkingCard
-            chunking={draft.chunking}
-            kind={draft.kind}
-            embeddingModel={draft.embedding.model}
-            preview={preview}
-            onChange={(chunking) => update((current) => ({ ...current, chunking }))}
-            t={t}
-          />
-          <EmbeddingCard embedding={draft.embedding} kind={draft.kind} onChange={(embedding) => update((current) => ({ ...current, embedding }))} t={t} />
+          {source}
+          {mapping}
+          {chunking}
+          {embedding}
           <BuildCard
             dataset={saved}
             editing
@@ -204,4 +224,4 @@ export function DatasetSection({ datasetId, required, legacyTable, onChange, t }
       )}
     </fieldset>
   );
-}
+});

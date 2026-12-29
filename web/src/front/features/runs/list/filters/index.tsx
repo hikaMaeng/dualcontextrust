@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { memo, useCallback } from "react";
 import { Button } from "../../../../components/ui/button";
 import type { RunFilterOptions } from "../../api/types";
 import type { Texts } from "../../../../i18n";
@@ -13,7 +13,7 @@ type Props = { query: ListQuery; options: RunFilterOptions; onQuery: (query: Lis
  * 목록 상단의 필터 묶음: 조사원 · 프로시저 멀티 셀렉트와 검색. 어떤 변경이든 1쪽으로 돌아간다.
  * 조사원과 프로시저 선택은 서로 OR, 검색어와는 AND 라는 점을 안내 문구로 밝힌다.
  */
-export function FilterBar({ query, options, onQuery, t }: Props) {
+export const FilterBar = memo(function FilterBar({ query, options, onQuery, t }: Props) {
   const setQ = useCallback((q: string) => onQuery(changeFilter(query, { q })), [onQuery, query]);
   const none = query.researchers.length === 0 && query.procedures.length === 0;
   return (
@@ -31,4 +31,4 @@ export function FilterBar({ query, options, onQuery, t }: Props) {
       <SearchBox q={query.q} mode={query.mode} onQuery={setQ} onMode={(mode) => onQuery(changeFilter(query, { mode }))} t={t} />
     </section>
   );
-}
+});

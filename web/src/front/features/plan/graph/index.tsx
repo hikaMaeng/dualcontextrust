@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { subscribeHash } from "../../../lib/hash";
+import { memo, useEffect, useMemo, useRef, useSyncExternalStore, useState } from "react";
 import { Button } from "../../../components/ui/button";
 import { Textarea } from "../../../components/ui/input";
 import type { Texts } from "../../../i18n";
@@ -15,7 +16,7 @@ import { RSC } from "./resource";
 const format = (value: Publication | null) => JSON.stringify(value?.definition ?? {}, null, 2);
 const label = (revision: string | null, t: Texts) => revision ?? t[RSC.GRAPH_DEFAULT_TEXT];
 
-function CompiledPlan({ graph, t }: { graph: Publication; t: Texts }) {
+const CompiledPlan = memo(function CompiledPlan({ graph, t }: { graph: Publication; t: Texts }) {
   return (
     <details className="min-w-0">
       <summary className="cursor-pointer break-all">{t[RSC.GRAPH_COMPILED_LABEL]} · {graph.revision}</summary>
@@ -34,9 +35,9 @@ function CompiledPlan({ graph, t }: { graph: Publication; t: Texts }) {
       </div>
     </details>
   );
-}
+});
 
-export function GraphEditor({ t }: { t: Texts }) {
+export const GraphEditor = memo(function GraphEditor({ t }: { t: Texts }) {
   const [state, setState] = useState<Pointer | null>(null);
   const [selected, setSelected] = useState<Publication | null>(null);
   const [revisions, setRevisions] = useState<Revision[]>([]);
@@ -45,8 +46,9 @@ export function GraphEditor({ t }: { t: Texts }) {
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
-  const draft = parseDraft(text);
-  const dirty = text !== format(selected);
+  const generation = useRef(0);
+  const draft = useMemo(() => parseDraft(text), [text]);
+  const dirty = text !== useMemo(() => format(selected), [selected]);
   const canPublish = dirty && draft && publishable(draft);
   const discard = () => !dirty || window.confirm(t[RSC.GRAPH_DISCARD_MESSAGE]);
 
@@ -60,46 +62,69 @@ export function GraphEditor({ t }: { t: Texts }) {
     setError(conflict ? t[RSC.GRAPH_CONFLICT_ALERT] : validationMessage(e) ?? t[COMMON.COMMON_ERROR_ALERT]);
   }
 
-  async function execute(task: () => Promise<void>) {
+  async function execute(task: (valid: () => boolean) => Promise<void>) {
+    const token = ++generation.current;
+    const valid = () => token === generation.current;
     setError("");
     setBusy(true);
     setSaved(false);
-    try { await task(); }
-    catch (e) { fail(e); }
-    finally { setBusy(false); }
+    try { await task(valid); }
+    catch (e) { if (valid()) fail(e); }
+    finally { if (valid()) setBusy(false); }
   }
 
   async function page(next: number) {
-    setRevisions(await graph.history(next));
+    const token = generation.current;
+    const rows = await graph.history(next);
+    if (token !== generation.current) return;
+    setRevisions(rows);
     setOffset(next);
   }
 
-  async function reload(revision?: string) {
+  async function reload(valid: () => boolean, revision?: string) {
     const [pointer, revisions] = await Promise.all([graph.pointer(), graph.history(0)]);
+    if (!valid()) return;
     const choice = revision ?? pointer.activeRevision;
     const loaded = choice ? await graph.loadRevision(choice) : null;
+    if (!valid()) return;
     setState(pointer);
     setRevisions(revisions);
     setOffset(0);
     select(loaded);
   }
 
-  const requested = /^#plan\/graph\/([a-f0-9]{64})$/.exec(window.location.hash)?.[1];
-  useEffect(() => { void execute(() => reload(requested)); }, []);
+  const requested = useSyncExternalStore(subscribeHash, () =>
+    /^#plan\/graph\/([a-f0-9]{64})$/.exec(window.location.hash)?.[1]);
+  const previous = useRef(requested);
+  const restoring = useRef(false);
+  useEffect(() => {
+    if (restoring.current && previous.current === requested) { restoring.current = false; return; }
+    if (previous.current !== requested && !discard()) {
+      restoring.current = true;
+      window.location.replace(previous.current ? `#plan/graph/${previous.current}` : "#plan");
+      return;
+    }
+    previous.current = requested;
+    void execute(valid => reload(valid, requested));
+    return () => { generation.current++; };
+  }, [requested]);
 
   function apply(kind: "publish" | "activate" | "default") {
     if (!state || busy || (kind !== "publish" && dirty)) return;
     const target = kind === "default" ? null : selected;
     const summary = kind === "publish" ? t[RSC.GRAPH_PUBLISH_BUTTON] : label(target?.revision ?? null, t);
     if (!window.confirm(t[RSC.GRAPH_CONFIRM_MESSAGE] + "\n" + summary)) return;
-    void execute(async () => {
+    void execute(async valid => {
       if (kind === "publish") {
         if (!canPublish || !draft) return;
         const result = await graph.publish(state.generation, draft);
+        if (!valid()) return;
         setState(result.pointer);
         select(result.graph);
       } else {
-        setState(await graph.activate(state.generation, target?.revision ?? null));
+        const pointer = await graph.activate(state.generation, target?.revision ?? null);
+        if (!valid()) return;
+        setState(pointer);
         select(target);
       }
       setSaved(true);
@@ -142,7 +167,7 @@ export function GraphEditor({ t }: { t: Texts }) {
                 <li key={revision} className="min-w-0">
                   <Button type="button" size="sm" variant="ghost" className="h-auto w-full flex-wrap py-2"
                     aria-current={selected?.revision === revision ? "true" : undefined}
-                    onClick={() => { if (discard()) void execute(async () => select(await graph.loadRevision(revision))); }}>
+                    onClick={() => { if (discard()) void execute(async valid => { const result = await graph.loadRevision(revision); if (valid()) select(result); }); }}>
                     <time>{createdAt}</time>
                     <code className="break-all text-xs">{revision}</code>
                     {revision === state.activeRevision && t[RSC.GRAPH_ACTIVE_LABEL]}
@@ -159,8 +184,9 @@ export function GraphEditor({ t }: { t: Texts }) {
           {selected && <CompiledPlan graph={selected} t={t} />}
           {draft && !invalidPlacement(draft) && <PathFields t={t} draft={draft}
             onChange={(value) => { setSaved(false); setText(JSON.stringify(value, null, 2)); }}
-            useTemplate={(id, key) => void execute(async () => {
+            useTemplate={(id, key) => void execute(async valid => {
               const template = (await graph.prompts())[key];
+              if (!valid()) return;
               if (!template) throw new Error("Missing template");
               setText(JSON.stringify(editPath(draft, id, key, template), null, 2));
             })} />}
@@ -182,4 +208,4 @@ export function GraphEditor({ t }: { t: Texts }) {
       </fieldset>
     </details>
   );
-}
+});

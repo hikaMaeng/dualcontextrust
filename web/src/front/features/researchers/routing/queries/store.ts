@@ -36,6 +36,15 @@ export class QueriesModel extends SliceModel<QueriesState> {
     });
   }
 
+  private keys = new WeakMap<QueryItem, string>();
+  private sequence = 0;
+
+  key(item: QueryItem) {
+    if (item.id !== null) return String(item.id);
+    if (!this.keys.has(item)) this.keys.set(item, `local-${++this.sequence}`);
+    return this.keys.get(item)!;
+  }
+
   private get researcherId(): number | null {
     return this.ctx.draft().id;
   }
@@ -77,11 +86,11 @@ export class QueriesModel extends SliceModel<QueriesState> {
     if (fresh.length === 0) return;
     const id = this.researcherId;
     if (id === null) {
-      this.mutate((s) => void s.items.push(...fresh.map((input) => ({ ...input, id: null, common: false }))));
+      this.mutate((s) => void (s.items = [...s.items, ...fresh.map(input => ({ ...input, id: null, common: false }))]));
       return;
     }
     const created = await this.write(() => this.ctx.api.createQueries(fresh.map((input) => ({ ...input, researcherId: id }))));
-    if (created) this.mutate((s) => void s.items.push(...created.map((q) => toItem(q, false))));
+    if (created) this.mutate((s) => void (s.items = [...s.items, ...created.map(q => toItem(q, false))]));
   }
 
   async update(index: number, patch: RoutingQueryPatch): Promise<void> {
@@ -91,14 +100,22 @@ export class QueriesModel extends SliceModel<QueriesState> {
       const saved = await this.write(() => this.ctx.api.updateQuery(item.id as number, patch));
       if (!saved) return;
     }
-    this.mutate((s) => void Object.assign(s.items[index], patch));
+    const key = this.key(item);
+    this.mutate(s => {
+      s.items = s.items.map(row => {
+        if (this.key(row) !== key) return row;
+        const next = { ...row, ...patch };
+        if (next.id === null) this.keys.set(next, key);
+        return next;
+      });
+    });
   }
 
   async remove(index: number): Promise<void> {
     const item = this.value.items[index];
     if (!item || item.common) return;
     if (item.id !== null && (await this.write(() => this.ctx.api.deleteQuery(item.id as number).then(() => true))) === null) return;
-    this.mutate((s) => void s.items.splice(s.items.indexOf(item), 1));
+    this.mutate(s => void (s.items = s.items.filter(row => this.key(row) !== this.key(item))));
   }
 
   /** 평가 세트 JSON 을 가져온다. 대상 조사원 이름으로 route-eval 의 topics 를 기대값으로 바꾼다. */
@@ -124,7 +141,7 @@ export class QueriesModel extends SliceModel<QueriesState> {
           return;
         }
         added += created.length;
-        this.mutate((s) => void s.items.push(...created.map((q) => toItem(q, false))));
+        this.mutate((s) => void (s.items = [...s.items, ...created.map(q => toItem(q, false))]));
       }
     }
     this.mutate((s) => void (s.import = { status: "done", error: null, added, skipped: parsed.skipped }));

@@ -1,3 +1,4 @@
+import { observe, share } from "../../../lib/changes";
 import { useEffect, useState, type ReactNode } from "react";
 import type { Dataset, DatasetBuild } from "dualcontext_domain/common";
 import { Button } from "../../../components/ui/button";
@@ -11,7 +12,7 @@ import { RSC as SECTION } from "../resource";
 import { buildErrorKey } from "../errors";
 import { BuildHistory } from "./history";
 import { statusKeys } from "./labels";
-import { buildProgress, canCancel, isActiveBuild, percent, pollDelay } from "./model";
+import { buildProgress, canCancel, isActiveBuild, percent } from "./model";
 import { RSC } from "./resource";
 import { TestSearch } from "./search";
 
@@ -38,46 +39,33 @@ type Notice = { kind: "saved" } | { kind: "error"; key: RSC | SECTION } | null;
 
 /**
  * 카드 5 만들기: 예상 청크 수, 저장 · 적재 시작, 진행률(role=progressbar) · 단계별 개수 · 취소 · 오류, 활성 빌드가 있으면 시험 검색.
- * 진행 중 빌드는 1.5초마다 다시 읽고, 끝나면 데이터셋을 다시 읽어 준비 상태를 갱신한다.
+ * 진행 중인 빌드는 변경 알림이 오면 다시 읽고, 끝나면 데이터셋을 다시 읽어 준비 상태를 갱신한다.
  */
 export function BuildCard({ dataset, editing, dirty, problems, estimatedChunks, onSave, onBuild, onRefresh, t, children }: Props) {
   const [busy, setBusy] = useState<"saving" | "starting" | "cancelling" | null>(null);
   const [notice, setNotice] = useState<Notice>(null);
   const [pollFailed, setPollFailed] = useState(false);
-  /** 폴링 회차. 빌드 값이 그대로여도 다음 폴링을 걸기 위한 계수(키 없음, 이 카드 수명 동안 늘기만 한다). */
-  const [round, setRound] = useState(0);
-
-  const build = dataset?.latestBuild ?? null;
-  const delay = pollDelay(build);
+  const saved = dataset?.latestBuild ?? null;
+  const [observed, setProgress] = useState<{ base: DatasetBuild; value: DatasetBuild } | null>(null);
+  const build = observed && observed.base === saved ? observed.value : saved;
   const datasetId = dataset?.id ?? null;
-  const buildId = build?.id ?? null;
 
   useEffect(() => {
-    if (datasetId === null || buildId === null || delay === null) return;
-    let live = true;
-    const timer = setTimeout(() => {
-      datasetsApi
-        .getBuild(datasetId, buildId)
-        .then(async (next) => {
-          if (!live) return;
-          setPollFailed(false);
-          onBuild(next);
-          if (!isActiveBuild(next)) await onRefresh(datasetId);
-          setRound((value) => value + 1);
-        })
-        .catch(() => {
-          if (!live) return;
-          setPollFailed(true);
-          setRound((value) => value + 1);
-        });
-    }, delay);
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-    // onBuild · onRefresh 는 부모가 매 렌더 새로 만든다: 폴링 주기는 빌드 · 회차로만 정한다.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [datasetId, buildId, delay, round]);
+    if (busy === "cancelling" || datasetId === null || !saved || !isActiveBuild(saved)) return;
+    let latest = saved;
+    return observe(`build:${saved.id}`, async signal => {
+      const next = await datasetsApi.getBuild(datasetId, saved.id, signal);
+      signal.throwIfAborted();
+      setPollFailed(false);
+      if (share(latest, next) === latest) return;
+      latest = next;
+      if (isActiveBuild(next)) setProgress({ base: saved, value: next });
+      else {
+        onBuild(next);
+        await onRefresh(datasetId);
+      }
+    }, { onError: () => setPollFailed(true), complete: () => !isActiveBuild(latest) }).stop;
+  }, [datasetId, saved, busy, onBuild, onRefresh]);
 
   const start = async (id: number) => {
     setBusy("starting");

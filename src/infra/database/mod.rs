@@ -5,6 +5,7 @@ mod provision;
 mod results;
 mod runs;
 mod templates;
+mod ui;
 mod workspace;
 pub(crate) use runs::Claim;
 
@@ -38,6 +39,7 @@ pub type Failure = Box<dyn std::error::Error + Send + Sync>;
 const MIGRATION: &str = include_str!("schema.sql");
 
 pub struct Database {
+    ui: ui::Changes,
     results: results::Signals,
     projects: RwLock<BTreeMap<String, (Pool, bool)>>,
     pub(crate) dataset_queued: Notify,
@@ -52,6 +54,7 @@ impl Database {
             .max_size(6)
             .build()?;
         Ok(Self {
+            ui: ui::Changes::default(),
             results: results::Signals::default(),
             projects: RwLock::new(BTreeMap::new()),
             dataset_queued: Notify::new(),

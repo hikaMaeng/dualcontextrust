@@ -46,8 +46,8 @@ const emptyMeasure = (mode: Measure["mode"]): Measure => ({ status: "running", m
  * 전 · 후 점검 id 와 확인용 지표를 분석 기록으로 남겨 나중에 다시 연다. 확인용 질의에서 나빠지면 표시한다. 자동 저장하지 않는다.
  */
 export class ImproveModel extends SliceModel<ImproveState> {
-  /** dispose 뒤에는 진행 중인 재측정 폴링을 멈춘다. */
-  private alive = true;
+  /** dispose 뒤에는 진행 중인 재측정 구독을 멈춘다. */
+  private readonly lifetime = new AbortController();
 
   constructor(private readonly ctx: StoreContext, private readonly record: (input: RoutingFindingInput) => Promise<RoutingFinding | null> = async () => null) {
     super({ checkId: null, improvements: [], status: "idle", measures: {}, applied: [] });
@@ -97,10 +97,10 @@ export class ImproveModel extends SliceModel<ImproveState> {
           m.progress = { done: latest.before.progress.done + latest.after.progress.done, total: latest.before.progress.total + latest.after.progress.total };
         });
       progress();
-      const alive = () => this.alive;
+      const { signal } = this.lifetime;
       const [doneBefore, doneAfter] = await Promise.all([
-        waitForCheck(this.ctx, startBefore, alive, (check) => ((latest.before = check), progress())),
-        waitForCheck(this.ctx, startAfter, alive, (check) => ((latest.after = check), progress()))
+        waitForCheck(this.ctx, startBefore, signal, (check) => ((latest.before = check), progress())),
+        waitForCheck(this.ctx, startAfter, signal, (check) => ((latest.after = check), progress()))
       ]);
       if (doneBefore.status !== "done" || doneAfter.status !== "done" || !doneBefore.result || !doneAfter.result) throw new Error("check not done");
       const worsened = verifyWorsened(doneBefore.result.metrics, doneAfter.result.metrics);
@@ -123,6 +123,6 @@ export class ImproveModel extends SliceModel<ImproveState> {
   }
 
   dispose(): void {
-    this.alive = false;
+    this.lifetime.abort();
   }
 }

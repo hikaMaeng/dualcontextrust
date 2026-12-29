@@ -49,6 +49,7 @@ export function ResearchersView({ t }: { t: Texts }) {
                 key={current ? current.id : "new"}
                 item={current}
                 procedures={data.procedures}
+                researchers={data.items}
                 groups={data.groups}
                 individualPrompt={data.individualPrompt}
                 t={t}

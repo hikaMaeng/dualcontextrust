@@ -3,6 +3,7 @@ import { Database, Download, FileArchive, Globe2, LoaderCircle, RotateCw } from 
 import type { Project } from "dualcontext_domain/front";
 import { Button } from "../../components/ui/button";
 import { Checkbox, Input } from "../../components/ui/input";
+import { refreshCatalog } from "./catalog";
 import { resolveLanguage } from "../../i18n";
 
 const ko = resolveLanguage() === "ko";
@@ -129,6 +130,7 @@ function Edition({project,endpoint}:{project:Project;endpoint:string}) {
           (ko?"요청을 확인하세요.":"Check the request."));
         return;
       }
+      void refreshCatalog();
       dialog.current?.close();
     } catch {
       setError(ko?"서버 응답을 확인할 수 없습니다.":"No response from server.");

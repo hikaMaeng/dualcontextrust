@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import type { WriterConfig, WriterEngine, WriterMode } from "dualcontext_domain/common";
 import { Button } from "../../components/ui/button";
 import { Input, Select, Textarea } from "../../components/ui/input";
@@ -63,27 +63,30 @@ export function WritersView({ t }: { t: Texts }) {
     }
   };
 
+  const list = useMemo(() => (
+    <>
+      <li>
+        <Button variant="outline" size="sm" className="w-full" onClick={() => setForm(blank)}>{t[SHARED.COMMON_NEW_BUTTON]}</Button>
+      </li>
+      {items.map((item) => (
+        <li key={item.id}>
+          <Button variant="ghost" size="sm" className="w-full" aria-current={form.id === item.id ? "page" : undefined} data-testid="writer-item" onClick={() => setForm(item)}>
+            {item.name}
+            {item.active && <span className="ml-auto text-xs text-accent">●</span>}
+          </Button>
+        </li>
+      ))}
+    </>
+
+  ), [items, form.id, t]);
+
   return (
     <section aria-labelledby="page-title" className="grid gap-4">
       <h1 id="page-title" className="text-2xl font-semibold">{t[RSC.WRITERS_TITLE_TEXT]}</h1>
       <p className="max-w-3xl text-sm text-muted">{t[RSC.WRITERS_HINT_MESSAGE]}</p>
       <ListDetail
         listLabel={t[SHARED.COMMON_LIST_LABEL]}
-        list={
-          <>
-            <li>
-              <Button variant="outline" size="sm" className="w-full" onClick={() => setForm(blank)}>{t[SHARED.COMMON_NEW_BUTTON]}</Button>
-            </li>
-            {items.map((item) => (
-              <li key={item.id}>
-                <Button variant="ghost" size="sm" className="w-full" aria-current={form.id === item.id ? "page" : undefined} data-testid="writer-item" onClick={() => setForm(item)}>
-                  {item.name}
-                  {item.active && <span className="ml-auto text-xs text-accent">●</span>}
-                </Button>
-              </li>
-            ))}
-          </>
-        }
+        list={list}
         form={
           <form onSubmit={submit} className="grid gap-3" aria-labelledby="page-title">
             <Field label={t[SHARED.COMMON_NAME_LABEL]}><Input required value={form.name} onChange={(e) => set("name", e.target.value)} /></Field>

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import type { Procedure } from "dualcontext_domain/common";
 import { Button } from "../../components/ui/button";
 import { Checkbox, Input, Textarea } from "../../components/ui/input";
@@ -60,26 +60,29 @@ export function ProceduresView({ t }: { t: Texts }) {
     }
   };
 
+  const list = useMemo(() => (
+    <>
+      <li>
+        <Button variant="outline" size="sm" className="w-full" onClick={() => setForm(blank)}>{t[SHARED.COMMON_NEW_BUTTON]}</Button>
+      </li>
+      {items.length === 0 && <li className="text-sm text-muted">{t[SHARED.COMMON_EMPTY_MESSAGE]}</li>}
+      {items.map((item) => (
+        <li key={item.id}>
+          <Button variant="ghost" size="sm" className="w-full" aria-current={form.id === item.id ? "page" : undefined} data-testid="procedure-item" onClick={() => setForm(toForm(item))}>
+            {item.name}
+          </Button>
+        </li>
+      ))}
+    </>
+
+  ), [items, form.id, t]);
+
   return (
     <section aria-labelledby="page-title" className="grid gap-4">
       <h1 id="page-title" className="text-2xl font-semibold">{t[RSC.PROCEDURES_TITLE_TEXT]}</h1>
       <ListDetail
         listLabel={t[SHARED.COMMON_LIST_LABEL]}
-        list={
-          <>
-            <li>
-              <Button variant="outline" size="sm" className="w-full" onClick={() => setForm(blank)}>{t[SHARED.COMMON_NEW_BUTTON]}</Button>
-            </li>
-            {items.length === 0 && <li className="text-sm text-muted">{t[SHARED.COMMON_EMPTY_MESSAGE]}</li>}
-            {items.map((item) => (
-              <li key={item.id}>
-                <Button variant="ghost" size="sm" className="w-full" aria-current={form.id === item.id ? "page" : undefined} data-testid="procedure-item" onClick={() => setForm(toForm(item))}>
-                  {item.name}
-                </Button>
-              </li>
-            ))}
-          </>
-        }
+        list={list}
         form={
           <form onSubmit={submit} className="grid gap-3" aria-labelledby="page-title">
             <Field label={t[SHARED.COMMON_NAME_LABEL]}><Input required value={form.name} onChange={(e) => set("name", e.target.value)} /></Field>

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { memo, useEffect, useState, type FormEvent } from "react";
 import type { StageConfig } from "dualcontext_domain/common";
 import { Button } from "../../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../../components/ui/card";
@@ -31,12 +31,12 @@ const NEW = "new";
  * 라우터 인스턴스 편집: 이름 붙은 조사원 선택 파이프라인을 여러 개 만들고 고친다. 만든 라우터는 아래 조사원 그룹에 할당해서 쓴다.
  * 그룹이 쓰는 라우터는 지울 수 없다(서버가 거절한다).
  */
-export function RoutersEditor({ routers, defaultStage, defaultPrompt, t, onReload, onDraft }: Props) {
+export const RoutersEditor = memo(function RoutersEditor({ routers, defaultStage, defaultPrompt, t, onReload, onDraft }: Props) {
   const [selected, setSelected] = useState<string>(routers[0] ? String(routers[0].id) : NEW);
   const [draft, setDraft] = useState<Draft>(() => (routers[0] ? { id: routers[0].id, name: routers[0].name, stage: routers[0].stage } : { id: null, name: "", stage: defaultStage }));
   const [state, setState] = useState<"idle" | "saved" | "failed">("idle");
 
-  useEffect(() => onDraft(draft.id === null ? null : { id: draft.id, stage: draft.stage }), [draft, onDraft]);
+  useEffect(() => onDraft(draft.id === null ? null : { id: draft.id, stage: draft.stage }), [draft.id, draft.stage, onDraft]);
 
   const choose = (value: string, from: RouterRow[] = routers) => {
     setSelected(value);
@@ -102,4 +102,4 @@ export function RoutersEditor({ routers, defaultStage, defaultPrompt, t, onReloa
       </CardContent>
     </Card>
   );
-}
+});

@@ -1,11 +1,13 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import ReactDOM from "react-dom/client";
 import { Cable, FlaskConical, GitBranch, History, ListChecks, Network, PenLine, Search, Settings, SlidersHorizontal, Users } from "lucide-react";
 import { Button } from "./components/ui/button";
 import { AuthGate } from "./features/auth";
 import { PlanView } from "./features/plan";
 import { ProceduresView } from "./features/procedures";
-import { ProjectCreate, ProjectDeleteStatus, ProjectNavigation, useProjectCatalog } from "./features/projects";
+import { ProjectCreate, ProjectDeleteStatus, ProjectNavigation } from "./features/projects";
+import { useCurrentProject } from "./features/projects/use-catalog";
+import { subscribeHash } from "./lib/hash";
 import { IntegrationTokens } from "./features/projects/tokens";
 import { ProjectMembers } from "./features/projects/members";
 import { TemplateStatus } from "./features/projects/templates";
@@ -54,19 +56,21 @@ const readHash = () => {
   return window.location.hash;
 };
 
+function shellHash() {
+  const hash = readHash();
+  return hash.startsWith("#settings/") ? hash : hash.split("/")[0];
+}
+
 function App({ email }: { email: string }) {
   const project = activeProject();
-  const [hash, setHash] = useState(readHash);
+  const hash = useSyncExternalStore(subscribeHash, shellHash);
   const [section] = hash.slice(1).split("/");
   const page = pages.find((entry) => entry.id === section)?.id ?? "researchers";
   const settingsTab = page === "settings" ? parseSettingsHash(hash) : null;
   const account = settingsTab === "account";
   const main = useRef<HTMLElement>(null);
-  const catalog = useProjectCatalog();
-  const entry = catalog.projects?.find((item) => item.id === project);
-  const requesting = project !== null && catalog.requesting.has(project);
+  const { entry, requesting, missing } = useCurrentProject(project, page === "members");
   const blocked = entry && (requesting || entry.state === "deleting" || entry.state === "delete-failed");
-  const missing = Boolean(project && catalog.projects && !entry && !requesting);
   const preparing = Boolean(entry?.template && entry.state !== "ready");
   const showProject = Boolean(entry && !blocked && !preparing);
   const manageMembers = entry?.isOwner && entry.state === "ready";
@@ -75,12 +79,6 @@ function App({ email }: { email: string }) {
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     main.current?.scrollIntoView();
   }
-
-  useEffect(() => {
-    const onHash = () => setHash(readHash());
-    window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
-  }, []);
 
   useEffect(() => {
     if (!compactRoute && oldHash !== settingsHash("account") && /^#(?:researchers|procedures|routing|plan|writers|settings|try|runs|mcp)(?:\/.*)?$/.test(oldHash)) {

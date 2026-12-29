@@ -1,12 +1,13 @@
-import { useState } from "react";
+import { useMemo, useCallback, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { PlanProgressLine } from "../../../components/plan-progress";
 import type { Texts } from "../../../i18n";
-import { useRun } from "../../../lib/run";
+import { NodeVersions, useRunState } from "../../../lib/run";
 import { RSC as ROOT } from "../../../resource";
 import { deleteRun } from "../api";
 import { RSC as SHARED } from "../resource";
 import { LIST_HASH } from "../route";
+import { buildRunGraph } from "./workbench/model";
 import { runPhase } from "./phase";
 import { RunSummary } from "./summary";
 import { RunWorkbench } from "./workbench";
@@ -17,17 +18,21 @@ import { RSC } from "./resource";
  * 진행 중인 실행은 useRun 이 SSE(끊기면 폴링)로 계속 갱신하고, 선택한 노드는 RunWorkbench 가 들고 있어 갱신 중에도 유지된다.
  */
 export function RunView({ id, t }: { id: number; t: Texts }) {
-  const detail = useRun(id);
+  const state = useRunState(id);
+  const detail = state?.run;
+  const phase = useMemo(() => detail && runPhase(detail), [detail?.status, detail?.stage]);
+  const graph = useMemo(() => detail && buildRunGraph(detail),
+    [detail?.source, detail?.status, detail?.stage, detail?.plan, detail?.answers, detail?.nodes, detail?.usage]);
   const [failed, setFailed] = useState(false);
 
-  const remove = async () => {
+  const remove = useCallback(async () => {
     try {
       await deleteRun(id);
       window.location.hash = LIST_HASH;
     } catch {
       setFailed(true);
     }
-  };
+  }, [id]);
 
   return (
     <div className="grid gap-4">
@@ -37,11 +42,13 @@ export function RunView({ id, t }: { id: number; t: Texts }) {
       </a>
       {failed && <p role="alert" className="text-sm text-danger">{t[ROOT.COMMON_ERROR_ALERT]}</p>}
       {!detail && <p role="status" data-testid="run-loading" className="text-sm text-muted">{t[SHARED.RUNS_LOADING_STATUS]}</p>}
-      {detail && (
+      {detail && graph && phase && (
         <article aria-labelledby="run-heading" className="grid gap-4" data-testid="run-detail" data-status={detail.status}>
-          <RunSummary detail={detail} phase={runPhase(detail)} onRemove={() => void remove()} t={t} />
-          <PlanProgressLine run={detail} t={t} />
-          <RunWorkbench detail={detail} phase={runPhase(detail)} t={t} />
+          <RunSummary detail={detail} graph={graph} phase={phase} onRemove={remove} t={t} />
+          <PlanProgressLine run={{ ...detail, planProgress: state.progress }} t={t} />
+          <NodeVersions.Provider value={state.versions}>
+            <RunWorkbench detail={detail} graph={graph} phase={phase} t={t} />
+          </NodeVersions.Provider>
         </article>
       )}
     </div>

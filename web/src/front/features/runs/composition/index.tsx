@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { parseRunIds, type CompositionReport, type CompositionSide } from "dualcontext_domain/common";
 import { Button } from "../../../components/ui/button";
 import { Input } from "../../../components/ui/input";
@@ -56,6 +56,18 @@ export function RunComposition({ a, b, t }: { a: string; b: string; t: Texts }) 
     </div>
   );
 
+  const result = useMemo(() => report && (
+    <section aria-label={t[RSC.RUNS_COMPOSITION_RESULT_LABEL]} data-testid="composition-result" className="grid gap-3">
+      {runs(report.a, "A")}
+      {report.b && runs(report.b, "B")}
+      {report.b ? (
+        <CompositionCompare a={report.a.composition} b={report.b.composition} nodeName={(key) => nodeKindLabel(key, t)} t={t} />
+      ) : (
+        <TokenComposition composition={report.a.composition} nodeName={(key) => nodeKindLabel(key, t)} t={t} />
+      )}
+    </section>
+  ), [report, t]);
+
   return (
     <div className="grid gap-4">
       <a className="text-sm underline underline-offset-4" href={LIST_HASH}>{t[RSC.RUNS_COMPOSITION_BACK_BUTTON]}</a>
@@ -74,17 +86,7 @@ export function RunComposition({ a, b, t }: { a: string; b: string; t: Texts }) 
       <p className="text-sm text-muted">{t[RSC.RUNS_COMPOSITION_HINT_MESSAGE]}</p>
       {invalid && <p role="alert" className="text-sm text-danger">{t[RSC.RUNS_COMPOSITION_INVALID_ALERT]}</p>}
       {failed && <p role="alert" className="text-sm text-danger">{t[ROOT.COMMON_ERROR_ALERT]}</p>}
-      {report && (
-        <section aria-label={t[RSC.RUNS_COMPOSITION_RESULT_LABEL]} data-testid="composition-result" className="grid gap-3">
-          {runs(report.a, "A")}
-          {report.b && runs(report.b, "B")}
-          {report.b ? (
-            <CompositionCompare a={report.a.composition} b={report.b.composition} nodeName={(key) => nodeKindLabel(key, t)} t={t} />
-          ) : (
-            <TokenComposition composition={report.a.composition} nodeName={(key) => nodeKindLabel(key, t)} t={t} />
-          )}
-        </section>
-      )}
+      {result}
     </div>
   );
 }

@@ -1,8 +1,8 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import type { Procedure, Researcher } from "dualcontext_domain/common";
 import type { Texts } from "../../../i18n";
 import { RSC as SHARED } from "../../../resource";
-import { clampPage, filterResearchers, PAGE_SIZE, pageOf, type ResearcherQuery } from "../query";
+import { clampPage, sortResearchers, filterResearchers, PAGE_SIZE, pageOf, type ResearcherQuery } from "../query";
 import { NEW_HASH } from "../route";
 import { FilterBar } from "./filters";
 import { ResearcherItem } from "./item";
@@ -17,13 +17,14 @@ type Props = { items: Researcher[]; procedures: Procedure[]; query: ResearcherQu
  * 총 개수는 조건에 맞는 개수이고 전체 개수와 다르면 함께 보인다.
  */
 export function ResearcherList({ items, procedures, query, onQuery, t }: Props) {
-  const matched = filterResearchers(items, query);
+  const sorted = useMemo(() => sortResearchers(items, query.sort), [items, query.sort]);
+  const matched = filterResearchers(sorted, query, true);
 
   // 조건이나 삭제로 쪽이 줄어 현재 쪽이 범위를 벗어나면 마지막 쪽으로 당긴다.
   useEffect(() => {
     const clamped = clampPage(query.page, matched.length, PAGE_SIZE);
     if (clamped !== query.page) onQuery({ ...query, page: clamped });
-  });
+  }, [matched.length, query, onQuery]);
 
   return (
     <div className="grid gap-4">

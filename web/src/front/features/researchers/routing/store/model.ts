@@ -41,7 +41,7 @@ export function staleReason(check: RoutingCheck, current: ResearcherDraft): "ser
   return draftFingerprint(check.snapshot.draft) === draftFingerprint(current) ? null : "draft";
 }
 
-/** 점검 작업이 끝난 상태인가(더 폴링하지 않는다). */
+/** 점검 작업이 끝난 상태인가(구독을 끝낸다). */
 export function isTerminal(status: RoutingCheck["status"]): boolean {
   return status === "done" || status === "failed" || status === "cancelled";
 }

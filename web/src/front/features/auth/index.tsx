@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { watchCatalog } from "../projects/catalog";
 import { KeyRound, LogOut } from "lucide-react";
 import { Button } from "../../components/ui/button";
 
@@ -42,14 +43,19 @@ export function AuthGate({ ko, children }: {
   useEffect(() => {
     let request: AbortController | undefined;
     let signedInEmail: string | undefined;
+    let stopCatalog: (() => void) | undefined;
     async function checkSession() {
       request?.abort();
       const controller = new AbortController();
       request = controller;
       try {
         const response = await fetch("/api/auth/session", { signal: controller.signal });
-        if (response.status === 401) setAccount(null);
-        else if (!response.ok) throw new Error();
+        if (controller.signal.aborted) return;
+        if (response.status === 401) {
+          stopCatalog?.();
+          stopCatalog = undefined;
+          setAccount(null);
+        } else if (!response.ok) throw new Error();
         else if (location.pathname === "/compact") location.reload();
         else {
           const next = await response.json() as Account;
@@ -60,7 +66,8 @@ export function AuthGate({ ko, children }: {
             return;
           }
           signedInEmail = next.email;
-          setAccount(next);
+          // Mount the shell with its initial permissions, without an empty navigation render.
+          stopCatalog ??= watchCatalog(() => setAccount(next));
         }
       } catch {
         if (!controller.signal.aborted) {
@@ -75,6 +82,7 @@ export function AuthGate({ ko, children }: {
       window.removeEventListener("focus", checkSession);
       window.removeEventListener("pageshow", checkSession);
       request?.abort();
+      stopCatalog?.();
     };
   }, []);
 

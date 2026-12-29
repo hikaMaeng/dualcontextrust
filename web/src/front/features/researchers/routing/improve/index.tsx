@@ -68,7 +68,7 @@ function Compare({ before, after, testId, t }: { before: MetricsSet; after: Metr
 export function ImproveSection({ store, onApply, t }: { store: RoutingStore; onApply: (patch: DraftPatch) => void; t: Texts }) {
   const state = useModel(store.improve).value;
   const current = useModel(store.check).value.current;
-  const draftId = useModel(store.draft).value.id;
+  const draftId = store.draft.value.id;
   const checkId = current && current.status === "done" ? current.id : null;
   return (
     <Section name="improve" title={t[RSC.RESEARCHERS_ROUTING_IMPROVE_HEADING_TEXT]} hint={t[RSC.RESEARCHERS_ROUTING_IMPROVE_HINT_MESSAGE]}>

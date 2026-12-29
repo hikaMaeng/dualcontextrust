@@ -15,6 +15,15 @@ export class ProjectCatalog extends Emitter {
   readonly requesting = new Set<string>();
   readonly requestFailed = new Set<string>();
 
+  reset() {
+    this.projects = null;
+    this.revision++;
+    this.loadFailed = false;
+    this.requesting.clear();
+    this.requestFailed.clear();
+    this.emit();
+  }
+
   receive(projects: Project[] | null, revision: number) {
     if (revision !== this.revision) return;
     const failed = projects === null;

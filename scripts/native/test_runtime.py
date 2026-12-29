@@ -192,6 +192,15 @@ def main(args):
         assert not (run / "journal").exists() and all(c.poll() is None for c in children.values())
         assert signature == digest()
         print("Native HTTP, MCP, worker, restart OK", base, name, flush=True)
+        if args.chrome:
+            # Hold a run open for the browser, then cancel it through the normal API.
+            stop("worker")
+            password = secrets.token_hex(24)
+            sp.run([EXE, "account", "set-password", "test@example.invalid"], input=password,
+                   encoding="utf8", env=env, cwd=run, check=True)
+            sp.run(["node", ROOT / "web/tests/run-events.cjs", base, name], cwd=ROOT,
+                   env=dict(os.environ, DC_TEST_PASSWORD=password), check=True, timeout=90)
+            start("worker")
         if args.hold:
             wait_for(lambda: (run / "finish").exists(), 900)
     finally:
@@ -205,6 +214,7 @@ def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--image", required=True, help="PostgreSQL 17 image with vector and textsearch_ko")
+    parser.add_argument("--chrome", action="store_true", help="Verify live UI notifications with Chrome")
     parser.add_argument("--hold", action="store_true", help="Keep UI open until a finish file appears")
     parser.add_argument("--io", action="store_true", help="Only run the isolated IO regression suite")
     parser.add_argument("--long-stream", action="store_true", help="Verify a 150 second model lease")

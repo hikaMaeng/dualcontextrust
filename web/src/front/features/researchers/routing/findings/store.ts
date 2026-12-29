@@ -1,4 +1,4 @@
-import type { FindingStatus, FindingTargetKind, RoutingFinding, RoutingFindingInput } from "dualcontext_domain/common";
+import type { ResearcherGroup, FindingStatus, FindingTargetKind, RoutingFinding, RoutingFindingInput } from "dualcontext_domain/common";
 import { SliceModel } from "../kit/slice";
 import type { Status, StoreContext } from "../store/context";
 import { findingInput, sortFindings, targetsFor, type FindingTarget } from "./model";
@@ -21,11 +21,13 @@ export class FindingsModel extends SliceModel<FindingsState> {
     super({ items: [], targets: [], status: "idle", writeFailed: false });
   }
 
+  groups?: ResearcherGroup[];
+
   async load(): Promise<void> {
     const draft = this.ctx.draft();
     this.mutate((s) => void (s.status = "running"));
     try {
-      const [groups, routers] = await Promise.all([this.ctx.api.groups(), this.ctx.api.routers()]);
+      const [groups, routers] = await Promise.all([this.groups ?? this.ctx.api.groups(), this.ctx.api.routers()]);
       const targets = targetsFor(draft, groups, routers);
       const lists = await Promise.all(targets.map((target) => this.ctx.api.listFindings(target.kind, target.id)));
       this.mutate((s) => {
